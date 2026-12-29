@@ -1,0 +1,1203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prehistoric Showcase — Realistic</title>
+<style>
+body{margin:0;overflow:hidden;font-family:system-ui,sans-serif;color:#f4f1e8;background:#22302a}
+#hud,#tip{position:absolute;background:rgba(20,28,23,.86);border-radius:10px;padding:10px 12px;z-index:2;backdrop-filter:blur(4px)}
+#hud{top:12px;left:12px;max-width:400px}
+h1{font-size:16px;margin:0 0 4px}
+#hud p{margin:0 0 8px;font-size:12px;opacity:.85;line-height:1.4}
+button{background:#31483a;color:#fff;border:0;border-radius:6px;padding:6px 9px;margin:2px;cursor:pointer;font-size:13px}
+button.on{background:#b06a2c}
+#tip{bottom:14px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:13px}
+#load{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#22302a;z-index:3;font-size:15px}
+@media(max-width:640px){#hud{max-width:78vw}#tip{font-size:12px;max-width:92vw;white-space:normal;text-align:center}}
+</style>
+</head>
+<body>
+<div id="load">Growing scales and feathers…</div>
+<div id="hud"><h1>Prehistoric Showcase — Realistic</h1>
+<p>Eight animals rebuilt with anatomical forms, procedural scale skin, feathers and idle life. Drag to orbit, scroll to zoom.</p>
+<div id="btns"></div></div>
+<div id="tip">Hover to identify. Click an animal to zoom in.</div>
+<script type="module">
+// Three.js from CDN with fallbacks (app code first, library external).
+let THREE = null;
+for (const url of [
+  'https://unpkg.com/three@0.160.0/build/three.module.js',
+  'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js',
+]) { try { THREE = await import(url); break; } catch (e) { /* try next CDN */ } }
+if (!THREE) { document.getElementById('load').textContent = 'Could not load Three.js from any CDN — check your connection and reload.'; throw new Error('three load failed'); }
+
+// ---------- Deterministic noise ----------
+let seed = 1234567;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const hash3 = (x, y, z) => { const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return s - Math.floor(s); };
+function vnoise(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const xf = x - xi, yf = y - yi, zf = z - zi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), w = zf * zf * (3 - 2 * zf);
+  const L = (a, b, t) => a + (b - a) * t;
+  return L(L(L(hash3(xi, yi, zi), hash3(xi + 1, yi, zi), u), L(hash3(xi, yi + 1, zi), hash3(xi + 1, yi + 1, zi), u), v),
+           L(L(hash3(xi, yi, zi + 1), hash3(xi + 1, yi, zi + 1), u), L(hash3(xi, yi + 1, zi + 1), hash3(xi + 1, yi + 1, zi + 1), u), v), w);
+}
+const fbm = (x, y, z) => vnoise(x, y, z) * 0.6 + vnoise(x * 2.3, y * 2.3, z * 2.3) * 0.28 + vnoise(x * 5.1, y * 5.1, z * 5.1) * 0.12;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const sstep = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const V3 = (p) => new THREE.Vector3(p[0], p[1], p[2] || 0);
+const C = (h) => new THREE.Color(h);
+
+// ---------- Procedural textures (canvas) ----------
+function canvasTex(size, draw, srgb = true) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  draw(cv.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+// Voronoi scale skin: color + normal + roughness from one cell field (tileable).
+function scaleSet(cells, contrast = 1, crackDark = 0.45) {
+  const S = 256, pts = [];
+  let s = cells * 7919 + 13;
+  const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let j = 0; j < cells; j++) for (let i = 0; i < cells; i++)
+    pts.push([(i + 0.15 + r() * 0.7) / cells, (j + 0.15 + r() * 0.7) / cells, r()]);
+  const height = new Float32Array(S * S), tint = new Float32Array(S * S), crack = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const px = x / S, py = y / S;
+    const ci = Math.floor(px * cells), cj = Math.floor(py * cells);
+    let f1 = 9, f2 = 9, id = 0;
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      const ii = ((ci + di) % cells + cells) % cells, jj = ((cj + dj) % cells + cells) % cells;
+      const p = pts[jj * cells + ii];
+      const dx = p[0] + Math.round(px - p[0]) - px, dy = p[1] + Math.round(py - p[1]) - py;
+      const d = Math.hypot(dx, dy) * cells;
+      if (d < f1) { f2 = f1; f1 = d; id = p[2]; } else if (d < f2) f2 = d;
+    }
+    const edge = f2 - f1, k = y * S + x;
+    height[k] = sstep(0, 0.55, edge) * (0.75 + id * 0.25);
+    crack[k] = 1 - sstep(0.02, 0.16, edge);
+    tint[k] = 0.86 + id * 0.22 * contrast + (fbm(px * 9, py * 9, cells) - 0.5) * 0.16;
+  }
+  const mk = (fn, srgb) => canvasTex(S, (ctx) => {
+    const img = ctx.createImageData(S, S);
+    for (let k = 0; k < S * S; k++) { const [r8, g8, b8] = fn(k); img.data.set([r8, g8, b8, 255], k * 4); }
+    ctx.putImageData(img, 0, 0);
+  }, srgb);
+  const map = mk((k) => { const v = clamp(tint[k] * (1 - crack[k] * crackDark), 0, 1) * 255; return [v, v * 0.985, v * 0.95]; }, true);
+  const roughnessMap = mk((k) => { const v = (0.52 + crack[k] * 0.45 - height[k] * 0.08) * 255; return [v, v, v]; }, false);
+  const normalMap = mk((k) => {
+    const x = k % S, y = (k / S) | 0, e = 1;
+    const dx = (height[y * S + (x + e) % S] - height[y * S + (x - e + S) % S]) * 2.2;
+    const dy = (height[((y + e) % S) * S + x] - height[((y - e + S) % S) * S + x]) * 2.2;
+    const inv = 1 / Math.hypot(dx, dy, 1);
+    return [(-dx * inv * 0.5 + 0.5) * 255, (dy * inv * 0.5 + 0.5) * 255, (inv * 0.5 + 0.5) * 255];
+  }, false);
+  return { map, normalMap, roughnessMap };
+}
+const TEX = {
+  fine: scaleSet(22, 0.55, 0.2),      // raptor / small skin
+  medium: scaleSet(14, 0.7, 0.26),      // most dinosaurs
+  coarse: scaleSet(9, 0.8, 0.32),    // ceratopsian / sauropod hide
+  armor: scaleSet(7, 0.95, 0.45),       // ankylosaur scutes, plates
+};
+// Feather alpha card texture: barred barbs off a central rachis (grayscale, tinted by material).
+const featherTex = canvasTex(256, (ctx, S) => {
+  ctx.clearRect(0, 0, S, S);
+  for (let i = 0; i < 340; i++) {
+    const t = i / 340, y = 8 + t * (S - 16);
+    const w = Math.sin(Math.PI * Math.pow(t, 0.8)) * S * 0.46 + 2;
+    const band = Math.floor(t * 7) % 2;
+    const g = band ? 150 + rnd() * 40 : 225 + rnd() * 30;
+    ctx.strokeStyle = `rgba(${g},${g * 0.94},${g * 0.85},0.95)`;
+    ctx.lineWidth = 2.4;
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(S / 2, y);
+      ctx.quadraticCurveTo(S / 2 + side * w * 0.55, y - w * 0.16, S / 2 + side * w, y - w * 0.42);
+      ctx.stroke();
+    }
+  }
+  ctx.strokeStyle = 'rgba(235,225,205,1)'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(S / 2, S); ctx.lineTo(S / 2, 6); ctx.stroke();
+});
+featherTex.wrapS = featherTex.wrapT = THREE.ClampToEdgeWrapping;
+const irisTex = canvasTex(128, (ctx, S) => {
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 64);
+  g.addColorStop(0, '#3a2410'); g.addColorStop(0.35, '#8a5a1e'); g.addColorStop(0.75, '#c98f2e'); g.addColorStop(1, '#5a3a14');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 220; i++) {
+    const a = rnd() * Math.PI * 2, r0 = 14 + rnd() * 18, r1 = 40 + rnd() * 22;
+    ctx.strokeStyle = rnd() > 0.5 ? 'rgba(60,35,8,0.55)' : 'rgba(240,190,90,0.5)';
+    ctx.lineWidth = 1.4; ctx.beginPath();
+    ctx.moveTo(64 + Math.cos(a) * r0, 64 + Math.sin(a) * r0);
+    ctx.lineTo(64 + Math.cos(a + 0.06) * r1, 64 + Math.sin(a + 0.06) * r1); ctx.stroke();
+  }
+});
+irisTex.wrapS = irisTex.wrapT = THREE.ClampToEdgeWrapping;
+const groundTex = canvasTex(512, (ctx, S) => {
+  ctx.fillStyle = '#5d7a42'; ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 5200; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 2 + rnd() * 15;
+    const p = ['#6b8a4c', '#4f6d38', '#7a9455', '#8a8552', '#5a6e3e'][(rnd() * 5) | 0];
+    ctx.fillStyle = p; ctx.globalAlpha = 0.16 + rnd() * 0.25;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (let i = 0; i < 9000; i++) {
+    ctx.fillStyle = rnd() > 0.5 ? 'rgba(140,170,95,0.5)' : 'rgba(60,85,45,0.5)';
+    ctx.fillRect(rnd() * S, rnd() * S, 1.6, 3 + rnd() * 4);
+  }
+});
+groundTex.repeat.set(26, 26);
+
+// ---------- Materials with SSS-approx (fresnel + backlight emissive) ----------
+const SUN_DIR = new THREE.Vector3(0.55, 0.75, 0.35).normalize();
+const sssShaders = [];
+function addSSS(mat, color, strength = 1) {
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uSSS = { value: C(color) };
+    sh.uniforms.uSSSStr = { value: strength };
+    sh.uniforms.uSunDir = { value: SUN_DIR };
+    sh.vertexShader = 'varying vec3 vSunView;\nuniform vec3 uSunDir;\n' + sh.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n vSunView = normalize(mat3(viewMatrix) * uSunDir);');
+    sh.fragmentShader = 'varying vec3 vSunView;\nuniform vec3 uSSS;\nuniform float uSSSStr;\n' + sh.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+       { vec3 Vv = normalize(vViewPosition);
+         float fres = pow(1.0 - clamp(dot(normal, Vv), 0.0, 1.0), 3.0);
+         float back = pow(clamp(dot(Vv, -normalize(vSunView)), 0.0, 1.0), 2.5);
+         totalEmissiveRadiance += uSSS * uSSSStr * (fres * 0.30 + back * 0.5 * (0.35 + fres)); }`);
+    sssShaders.push(sh);
+  };
+  return mat;
+}
+function skinMat(texSet, sss, opts = {}) {
+  // Standard material (not Physical) for skin: clearcoat/sheen on every animal
+  // costs too much fill-rate; the SSS fresnel injection carries the wet/rim look.
+  const m = new THREE.MeshStandardMaterial({
+    map: texSet.map, normalMap: texSet.normalMap, roughnessMap: texSet.roughnessMap,
+    normalScale: new THREE.Vector2(opts.normal ?? 0.5, opts.normal ?? 0.5),
+    roughness: 1, metalness: 0, vertexColors: true,
+    envMapIntensity: 0.4,
+    side: opts.double ? THREE.DoubleSide : THREE.FrontSide,
+  });
+  return addSSS(m, sss, opts.sssStr ?? 0.55);
+}
+const plainMat = (color, rough = 0.7, opts = {}) => new THREE.MeshPhysicalMaterial({ color, roughness: rough, ...opts });
+const MAT = {
+  horn: addSSS(plainMat(0xe6d9bc, 0.42, { clearcoat: 0.35, clearcoatRoughness: 0.4 }), 0xffe6bb, 0.35),
+  claw: plainMat(0x2e2620, 0.32, { clearcoat: 0.7, clearcoatRoughness: 0.25 }),
+  teeth: addSSS(plainMat(0xf2ead6, 0.3, { clearcoat: 0.5, clearcoatRoughness: 0.3 }), 0xfff0cc, 0.3),
+  beak: plainMat(0x4a3b2c, 0.38, { clearcoat: 0.55, clearcoatRoughness: 0.3 }),
+  tongue: plainMat(0x9a4a52, 0.22, { clearcoat: 0.9, clearcoatRoughness: 0.15 }),
+  mouth: plainMat(0x6e3238, 0.35, { clearcoat: 0.7, clearcoatRoughness: 0.2 }),
+  wetNose: plainMat(0x33261e, 0.12, { clearcoat: 1, clearcoatRoughness: 0.08 }),
+  cornea: new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.03, depthWrite: false }),
+  pupil: plainMat(0x0a0806, 0.15, { clearcoat: 0.8 }),
+};
+function featherMat(tint) {
+  const m = new THREE.MeshStandardMaterial({
+    map: featherTex, color: tint, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.85,
+  });
+  return addSSS(m, 0xff9a4d, 0.5);
+}
+
+// Palette: countershaded top/side/belly + optional striping, painted as vertex colors.
+function pal(top, side, belly, stripe = null, stripeFreq = 2.2) {
+  return { top: C(top), side: C(side), belly: C(belly), stripe: stripe ? C(stripe) : null, stripeFreq };
+}
+function paintColor(P, up, x, out) {
+  if (up > 0) out.copy(P.side).lerp(P.top, sstep(0.05, 0.85, up));
+  else out.copy(P.side).lerp(P.belly, sstep(0.05, 0.8, -up));
+  if (P.stripe && up > -0.15) {
+    const band = Math.sin(x * P.stripeFreq + fbm(x * 0.7, up * 2, 3.3) * 2.4);
+    out.lerp(P.stripe, sstep(0.45, 0.9, band) * 0.55 * sstep(-0.15, 0.35, up));
+  }
+  return out;
+}
+
+// ---------- Geometry builders: smoothed, noise-broken, asymmetric ----------
+let partSeed = 0;
+function finishMesh(g, geo, mat) {
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = true; m.receiveShadow = true;
+  g.add(m); return m;
+}
+// Ellipsoid muscle mass: subdivided sphere, fbm silhouette breakup, slight asymmetry.
+function ell(g, pos, scale, P, mat, o = {}) {
+  const geo = new THREE.SphereGeometry(1, o.seg ?? 21, o.seg ? (o.seg * 0.72) | 0 : 15);
+  const sd = (partSeed += 1.37), amp = o.noise ?? 0.028, asym = o.asym ?? 0.012;
+  const pa = geo.attributes.position, col = [], tmp = new THREE.Color(), v = new THREE.Vector3();
+  for (let i = 0; i < pa.count; i++) {
+    v.fromBufferAttribute(pa, i).normalize();
+    const r = 1 + (fbm(v.x * 2.6 + sd, v.y * 2.6 + sd * 0.7, v.z * 2.6) - 0.5) * 2 * amp + v.z * asym * Math.sin(v.x * 3 + sd);
+    pa.setXYZ(i, v.x * r, v.y * r, v.z * r);
+    paintColor(P, v.y, (pos[0] + v.x * scale[0]), tmp);
+    col.push(tmp.r, tmp.g, tmp.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  // UV scaled so scale-cells stay a consistent world size
+  const uv = geo.attributes.uv, us = Math.max(scale[0], scale[1]) * 5.4;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * us, uv.getY(i) * us * 0.7);
+  geo.computeVertexNormals();
+  const m = finishMesh(g, geo, mat);
+  m.position.set(...pos); m.scale.set(...scale);
+  if (o.rot) m.rotation.set(o.rot[0] || 0, o.rot[1] || 0, o.rot[2] || 0);
+  return m;
+}
+// Tapered tube along a curve with muscle-belly radius profile + wrinkle rings.
+function tube(g, pts, radii, P, mat, o = {}) {
+  const curve = new THREE.CatmullRomCurve3(pts.map(V3), false, 'catmullrom', o.tension ?? 0.5);
+  const len = curve.getLength();
+  const segs = o.segs ?? Math.max(14, Math.min(64, Math.round(len * 11)));
+  const radial = o.radial ?? 13, frames = curve.computeFrenetFrames(segs, false);
+  const sd = (partSeed += 2.11), amp = o.noise ?? 0.02;
+  const posA = [], colA = [], uvA = [], idx = [], tmp = new THREE.Color();
+  const radiusAt = (t) => {
+    const f = t * (radii.length - 1), i = Math.min(radii.length - 2, Math.floor(f)), fr = f - i;
+    let r = lerp(radii[i], radii[i + 1], fr * fr * (3 - 2 * fr));
+    r *= 1 + Math.sin(Math.PI * fr) * (o.bulge ?? 0.1);                    // muscle belly between joints
+    if (o.wrinkle) r *= 1 + Math.sin(t * len * o.wrinkle) * 0.045;          // skin fold rings
+    return r;
+  };
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs, c = curve.getPointAt(t), r = radiusAt(t);
+    const N = frames.normals[i], B = frames.binormals[i];
+    for (let j = 0; j <= radial; j++) {
+      const a = j / radial * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      const dir = new THREE.Vector3().addScaledVector(N, ca).addScaledVector(B, sa);
+      const rr = r * (1 + (fbm(c.x * 2.2 + sd + ca * 1.4, c.y * 2.2 + sa * 1.4, c.z * 2.2 + sd) - 0.5) * 2 * amp);
+      const p = c.clone().addScaledVector(dir, rr);
+      posA.push(p.x, p.y, p.z);
+      paintColor(P, dir.y, p.x + (o.xOff || 0), tmp);
+      colA.push(tmp.r, tmp.g, tmp.b);
+      uvA.push(j / radial * Math.max(2, r * 12), t * len * 2.7);
+    }
+  }
+  for (let i = 0; i < segs; i++) for (let j = 0; j < radial; j++) {
+    const a = i * (radial + 1) + j, b = a + radial + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(posA, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colA, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvA, 2));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  return finishMesh(g, geo, mat);
+}
+// Bent tapered spike (horn / claw / tooth / spine).
+function spike(g, base, tip, r, mat, o = {}) {
+  const b = V3(base), t = V3(tip), mid = b.clone().lerp(t, 0.5);
+  if (o.bend) mid.add(V3(o.bend));
+  const P = o.P || pal(0xffffff, 0xffffff, 0xffffff);
+  return tube(g, [base, mid.toArray(), tip], [r, r * 0.55, 0.004], P, mat, { radial: o.radial ?? 10, noise: 0.012, bulge: 0.02, segs: 12 });
+}
+// Extruded flat form with beveled (smoothed) edges: plates, frill, sail, fin.
+function plate(g, pts, thick, P, mat, o = {}) {
+  const shape = new THREE.Shape();
+  pts.forEach((p, i) => i ? shape.lineTo(p[0], p[1]) : shape.moveTo(p[0], p[1]));
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thick, bevelEnabled: true, bevelThickness: thick * 0.45, bevelSize: thick * 0.4,
+    bevelSegments: 2, curveSegments: 6,
+  });
+  geo.translate(0, 0, -thick / 2);
+  const pa = geo.attributes.position, col = [], tmp = new THREE.Color();
+  const ys = pts.map(p => p[1]), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  for (let i = 0; i < pa.count; i++) {
+    const up = lerp(-0.7, 1, (pa.getY(i) - y0) / Math.max(0.001, y1 - y0));
+    paintColor(P, o.flatUp ?? up, pa.getX(i), tmp);
+    col.push(tmp.r, tmp.g, tmp.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 3.6, uv.getY(i) * 3.6);
+  const m = finishMesh(g, geo, mat);
+  if (o.pos) m.position.set(...o.pos);
+  if (o.rot) m.rotation.set(o.rot[0] || 0, o.rot[1] || 0, o.rot[2] || 0);
+  return m;
+}
+// Nested pivot chain (tail / neck) for spring secondary motion.
+function chain(g, pts, radii, P, mat, o = {}) {
+  const segs = []; let parent = g, prev = [0, 0, 0];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const grp = new THREE.Group();
+    grp.position.set(pts[i][0] - prev[0], pts[i][1] - prev[1], (pts[i][2] || 0) - (prev[2] || 0));
+    parent.add(grp);
+    const d = [pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], (pts[i + 1][2] || 0) - (pts[i][2] || 0)];
+    const mid = [d[0] * 0.5, d[1] * 0.5 + (o.sag || 0), d[2] * 0.5];
+    tube(grp, [[-d[0] * 0.12, -d[1] * 0.12, -d[2] * 0.12], mid, d],
+      [radii[i], (radii[i] + radii[i + 1]) / 2, radii[i + 1]], P, mat,
+      { bulge: o.bulge ?? 0.06, wrinkle: o.wrinkle, xOff: pts[i][0] });
+    grp.userData.spring = { a: 0, v: 0, az: 0, vz: 0 };
+    segs.push(grp); parent = grp; prev = pts[i];
+  }
+  return segs;
+}
+
+// ---------- Body-part helpers ----------
+function addColor(geo, color) {
+  const n = geo.attributes.position.count, c = C(color), col = [];
+  for (let i = 0; i < n; i++) col.push(c.r, c.g, c.b);
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return geo;
+}
+MAT.iris = new THREE.MeshPhysicalMaterial({ map: irisTex, roughness: 0.22, clearcoat: 0.7, clearcoatRoughness: 0.15 });
+MAT.eyeball = plainMat(0x2a1c12, 0.18, { clearcoat: 0.9, clearcoatRoughness: 0.1 });
+// Layered eye: eyeball + fibrous iris + pupil + glossy cornea + blinking lid + brow.
+function eye(g, pos, r, side, P, mat, lids, o = {}) {
+  const grp = new THREE.Group(); grp.position.set(...pos);
+  grp.rotation.y = side > 0 ? 0.38 : Math.PI - 0.38;
+  grp.rotation.z = o.tilt || 0;
+  g.add(grp);
+  const ball = finishMesh(grp, new THREE.SphereGeometry(r, 22, 16), MAT.eyeball);
+  ball.castShadow = false;
+  const iris = new THREE.Mesh(new THREE.CircleGeometry(r * 0.64, 24), MAT.iris);
+  iris.position.z = r * 0.84; grp.add(iris);
+  const pupil = new THREE.Mesh(new THREE.CircleGeometry(r * (o.pupil ?? 0.3), 20), MAT.pupil);
+  pupil.position.z = r * 0.9; pupil.scale.y = o.slit ? 1.7 : 1; if (o.slit) pupil.scale.x = 0.45;
+  grp.add(pupil);
+  const cornea = new THREE.Mesh(new THREE.SphereGeometry(r * 1.04, 22, 16), MAT.cornea);
+  cornea.scale.set(1, 1, 0.62); cornea.position.z = r * 0.42; grp.add(cornea);
+  const lidPivot = new THREE.Group(); grp.add(lidPivot);
+  const lidGeo = addColor(new THREE.SphereGeometry(r * 1.16, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), P.side.getHex());
+  const lid = finishMesh(lidPivot, lidGeo, mat); lid.castShadow = false;
+  lidPivot.rotation.x = -0.55; lidPivot.userData.open = -0.55;
+  lids.push(lidPivot);
+  // brow ridge mass above the eye, in head space
+  ell(g, [pos[0] + r * 0.15, pos[1] + r * 1.05, pos[2] * 0.96], [r * 1.5, r * 0.62, r * 0.9], P, mat, { noise: 0.05 });
+  return grp;
+}
+// Wet nostril: glossy dark inset with a raised rim.
+function nostril(g, pos, r, side, P, mat) {
+  ell(g, pos, [r * 1.5, r * 0.95, r * 0.8], P, mat, { noise: 0.04 });
+  const n = ell(g, [pos[0] + r * 0.25, pos[1] + r * 0.1, pos[2] + side * r * 0.55],
+    [r * 1.05, r * 0.62, r * 0.5], pal(0x33261e, 0x33261e, 0x33261e), MAT.wetNose, { noise: 0.01 });
+  n.castShadow = false;
+  return n;
+}
+function teethRow(g, x0, x1, y, z, n, size, dir = -1) {
+  for (let i = 0; i < n; i++) {
+    const t = n === 1 ? 0 : i / (n - 1), x = lerp(x0, x1, t);
+    const s = size * (0.65 + Math.sin(Math.PI * t) * 0.55) * (i % 2 ? 0.8 : 1);
+    for (const zz of (z === 0 ? [0] : [-z, z]))
+      spike(g, [x, y, zz], [x + 0.015, y + dir * s, zz], s * 0.3, MAT.teeth, { bend: [dir * -0.01, 0, 0] });
+  }
+}
+// Feather alpha card, bent along its length, pivot at the quill base.
+function feather(g, pos, len, wid, mat, rot, flutter) {
+  const geo = new THREE.PlaneGeometry(wid, len, 1, 8);
+  geo.translate(0, len / 2, 0);
+  const pa = geo.attributes.position;
+  for (let i = 0; i < pa.count; i++) { const t = pa.getY(i) / len; pa.setZ(i, t * t * len * 0.16); }
+  geo.computeVertexNormals();
+  const pivot = new THREE.Group(); pivot.position.set(...pos);
+  pivot.rotation.set(rot[0] || 0, rot[1] || 0, rot[2] || 0);
+  const m = new THREE.Mesh(geo, mat); m.receiveShadow = true;
+  pivot.add(m); g.add(pivot);
+  pivot.userData.baseRot = pivot.rotation.clone();
+  if (flutter) flutter.push(pivot);
+  return pivot;
+}
+// Biped hind leg: thigh mass, calf, metatarsus, three toes with claws.
+function legBiped(g, hip, P, mat, o = {}) {
+  const grp = new THREE.Group(); grp.position.set(...hip); g.add(grp);
+  const L = o.len ?? 1.95, tr = o.thigh ?? 0.34, side = Math.sign(hip[2]) || 1;
+  const knee = [0.34 * L / 1.95, -L * 0.44, 0], ankle = [-0.04, -L * 0.8, 0];
+  ell(grp, [0.1, -L * 0.22, 0], [tr * 1.25, L * 0.34, tr * 0.92], P, mat, { rot: [0, 0, -0.32] });
+  ell(grp, [-0.12, -L * 0.1, side * tr * 0.3], [tr * 1.1, L * 0.26, tr * 0.85], P, mat, { rot: [0, 0, 0.25] }); // hamstring
+  tube(grp, [knee, [0.1, -L * 0.62, 0], ankle], [tr * 0.62, tr * 0.52, tr * 0.34], P, mat, { bulge: 0.16 });
+  tube(grp, [ankle, [0.06, -L * 0.94, 0]], [tr * 0.34, tr * 0.3], P, mat, { bulge: 0.05 });
+  const footY = -L + 0.045;
+  [-1, 0, 1].forEach((i) => {
+    const sickle = o.sickle && i === -side; // raised inner toe with the big claw
+    const base = [0.08, footY + (sickle ? 0.1 : 0.02), i * tr * 0.42];
+    const tip = [0.08 + (o.toe ?? 0.42) * (i === 0 ? 1.12 : 0.92), footY + (sickle ? 0.16 : 0), i * tr * 0.95];
+    tube(grp, [base, [(base[0] + tip[0]) / 2, base[1] + 0.035, (base[2] + tip[2]) / 2], tip],
+      [tr * 0.26, tr * 0.22, tr * 0.17], P, mat, { bulge: 0.12, radial: 10 });
+    if (sickle) spike(grp, tip, [tip[0] + 0.3, tip[1] + 0.22, tip[2]], 0.055, MAT.claw, { bend: [0.1, 0.16, 0] });
+    else spike(grp, tip, [tip[0] + (o.claw ?? 0.17), footY - 0.015, tip[2] * 1.12], tr * 0.15, MAT.claw, { bend: [0.03, 0.045, 0] });
+  });
+  return grp;
+}
+// Quadruped column leg with toenails.
+function legQuad(g, hip, P, mat, o = {}) {
+  const grp = new THREE.Group(); grp.position.set(...hip); g.add(grp);
+  const L = o.len ?? 1.5, r = o.r ?? 0.34, side = Math.sign(hip[2]) || 1;
+  ell(grp, [0, -L * 0.24, side * r * 0.18], [r * 1.35, L * 0.36, r * 1.05], P, mat, { rot: [0, 0, o.lean ?? 0.06] });
+  tube(grp, [[0.02, -L * 0.42, 0], [0, -L * 0.72, 0], [0.03, -L * 0.94, 0]], [r * 0.78, r * 0.62, r * 0.58], P, mat, { bulge: 0.1, wrinkle: o.wrinkle });
+  ell(grp, [0.06, -L + r * 0.44, 0], [r * 0.88, r * 0.52, r * 0.82], P, mat, { noise: 0.04 });
+  [-0.55, 0, 0.55].forEach((dz) =>
+    spike(grp, [r * 0.85, -L + r * 0.3, dz * r], [r * 1.35, -L + 0.02, dz * r * 1.15], r * 0.2, MAT.horn, { bend: [0.02, 0.03, 0] }));
+  return grp;
+}
+// Theropod arm with three clawed fingers.
+function armTheropod(g, shoulder, P, mat, o = {}) {
+  const grp = new THREE.Group(); grp.position.set(...shoulder); g.add(grp);
+  const L = o.len ?? 0.85, side = Math.sign(shoulder[2]) || 1;
+  const elbow = [L * 0.22, -L * 0.52, side * 0.08], wrist = [L * 0.62, -L * 0.78, side * 0.12];
+  ell(grp, [0.02, -L * 0.2, 0], [0.17 * (o.bulk ?? 1), L * 0.32, 0.15 * (o.bulk ?? 1)], P, mat, { rot: [0, 0, -0.2] });
+  tube(grp, [elbow, wrist], [0.11 * (o.bulk ?? 1), 0.075 * (o.bulk ?? 1)], P, mat, { bulge: 0.14 });
+  [-1, 0, 1].forEach((i) => {
+    const base = [wrist[0], wrist[1], wrist[2] + i * 0.07];
+    const tip = [wrist[0] + L * 0.24, wrist[1] - L * 0.1, wrist[2] + i * 0.13];
+    tube(grp, [base, tip], [0.045, 0.032], P, mat, { radial: 9, bulge: 0.08 });
+    const cl = (o.claw ?? 0.16) * (i === -side && o.thumb ? 1.9 : 1);
+    spike(grp, tip, [tip[0] + cl * 0.75, tip[1] - cl * 0.55, tip[2]], 0.032, MAT.claw, { bend: [cl * 0.2, cl * 0.22, 0] });
+  });
+  grp.userData.elbow = elbow; grp.userData.wrist = wrist;
+  return grp;
+}
+// Hanging throat skin on a spring pivot.
+function dewlap(g, pos, w, h, P, mat) {
+  const pivot = new THREE.Group(); pivot.position.set(...pos); g.add(pivot);
+  ell(pivot, [0.02, -h * 0.48, 0], [w, h * 0.55, w * 0.22], P, mat, { noise: 0.06, asym: 0.03 });
+  pivot.userData.spring = { a: 0, v: 0 };
+  return pivot;
+}
+// Generic theropod head: skull, snout, jaw on a pivot, teeth, tongue, eyes, nostrils.
+function headTheropod(P, mat, o = {}) {
+  const head = new THREE.Group(), lids = [];
+  const len = o.len ?? 1.1, h = o.h ?? 0.42, w = o.w ?? 0.3;
+  ell(head, [len * 0.18, 0.05, 0], [len * 0.42, h * 0.95, w], P, mat, { noise: 0.035 });          // cranium
+  ell(head, [len * 0.55, -0.02, 0], [len * 0.45, h * 0.62, w * 0.78], P, mat, { noise: 0.03 });     // snout mass
+  tube(head, [[len * 0.62, h * 0.28, 0], [len * 0.92, h * 0.16, 0], [len * 1.08, h * 0.02, 0]],
+    [h * 0.42, h * 0.34, h * 0.2], P, mat, { bulge: 0.04 });                                          // nasal ridge
+  ell(head, [-len * 0.08, -h * 0.35, 0], [len * 0.3, h * 0.7, w * 0.92], P, mat);                    // jaw muscles
+  for (const s of [-1, 1]) {
+    eye(head, [len * 0.34, h * 0.42, s * w * 0.88], o.eyeR ?? h * 0.3, s, P, mat, lids, { slit: o.slit });
+    nostril(head, [len * (o.nostrilX ?? 0.95), h * 0.3, s * w * 0.42], h * 0.16, s, P, mat);
+  }
+  if (o.teeth !== 0) teethRow(head, len * 0.42, len * 1.04, -h * 0.42, w * 0.52, o.teeth ?? 9, o.tooth ?? h * 0.42, -1);
+  const jaw = new THREE.Group(); jaw.position.set(-len * 0.05, -h * 0.55, 0); head.add(jaw);
+  tube(jaw, [[0, 0, 0], [len * 0.55, -h * 0.16, 0], [len * 1.02, -h * 0.05, 0]],
+    [h * 0.4, h * 0.3, h * 0.16], P, mat, { bulge: 0.1 });
+  ell(jaw, [len * 0.45, -h * 0.05, 0], [len * 0.42, h * 0.2, w * 0.55], pal(0x9a4a52, 0x9a4a52, 0x9a4a52), MAT.tongue, { noise: 0.015 });
+  if (o.teeth !== 0) teethRow(jaw, len * 0.45, len * 0.98, h * 0.08, w * 0.44, (o.teeth ?? 9) - 1, (o.tooth ?? h * 0.42) * 0.8, 1);
+  o.extra?.(head, jaw, lids);
+  return { head, jaw, lids };
+}
+// Torso masses shared by bipeds: pelvis, breathing ribcage, belly, shoulder hump.
+function torsoBiped(g, P, mat, o = {}) {
+  const bulk = o.bulk ?? 1, y = o.y ?? 2.05;
+  ell(g, [-0.35, y, 0], [0.95 * bulk, 0.72 * bulk, 0.56 * bulk], P, mat, { rot: [0, 0, o.tilt ?? 0.05] });
+  const rib = ell(g, [0.62, y + 0.12, 0], [0.92 * bulk, 0.8 * bulk, 0.6 * bulk], P, mat, { rot: [0, 0, o.tilt ?? 0.05] });
+  ell(g, [0.15, y - 0.42, 0], [1.1 * bulk, 0.55 * bulk, 0.52 * bulk], P, mat);
+  ell(g, [0.95, y + 0.42, 0], [0.55 * bulk, 0.42 * bulk, 0.48 * bulk], P, mat); // trapezius / shoulder hump
+  ell(g, [-0.75, y + 0.28, 0], [0.6 * bulk, 0.45 * bulk, 0.46 * bulk], P, mat); // hip / tail base muscle
+  return rib;
+}
+const anim = (o) => Object.assign({ lids: [], tail: [], neck: [], feathers: [], legs: [], phase: rnd() * 9 }, o);
+
+// ---------- Species ----------
+function buildVelociraptor() {
+  const g = new THREE.Group();
+  const P = pal(0x8a5a34, 0xa8763f, 0xe3d0a8, 0x5e3d20, 3.2);
+  const mat = skinMat(TEX.fine, 0xff8a3d, { sheen: 0.7, sssStr: 0.7 });
+  const fmat = featherMat(0xc79a66), fmat2 = featherMat(0x96683c);
+  const rib = torsoBiped(g, P, mat, { bulk: 0.72, y: 1.78, tilt: 0.1 });
+  tube(g, [[0.95, 2.0, 0], [1.45, 2.35, 0], [1.78, 2.62, 0]], [0.3, 0.22, 0.17], P, mat, { bulge: 0.08, wrinkle: 7 });
+  const { head, jaw, lids } = headTheropod(P, mat, { len: 0.85, h: 0.3, w: 0.2, teeth: 10, tooth: 0.09, slit: true, eyeR: 0.085 });
+  head.position.set(1.82, 2.68, 0); head.rotation.z = -0.08; g.add(head);
+  const feathers = [];
+  // crest + cheek feathers
+  for (let i = 0; i < 7; i++)
+    feather(head, [0.05 - i * 0.05, 0.24 - Math.abs(i - 3) * 0.015, (i - 3) * 0.035], 0.42, 0.13, fmat2, [0.5, (i - 3) * 0.16, 1.15], feathers);
+  // downy back/neck cards
+  for (let i = 0; i < 16; i++) {
+    const t = i / 15, x = lerp(1.55, -0.95, t), y = 2.42 - t * 0.32 + Math.sin(t * 3) * 0.06;
+    for (const s of [-1, 0, 1])
+      feather(g, [x, y, s * 0.2], 0.62 - t * 0.12, 0.2, i % 2 ? fmat : fmat2, [s * 0.8, s * 0.25, 1.18], feathers);
+  }
+  const tailPts = [[-0.95, 1.95, 0], [-2.1, 2.02, 0], [-3.25, 2.12, 0], [-4.25, 2.28, 0]];
+  const tail = chain(g, tailPts, [0.34, 0.2, 0.11, 0.035], P, mat, { bulge: 0.04 });
+  // tail fan on the last segment
+  const fan = new THREE.Group(); fan.position.set(-1.0, 0.16, 0); tail[2].add(fan);
+  for (let i = 0; i < 9; i++) {
+    const a = (i - 4) / 4;
+    feather(fan, [0, 0, a * 0.06], 1.4 - Math.abs(a) * 0.32, 0.3, i % 2 ? fmat : fmat2, [a * 0.6, a * 0.55, 1.62 + a * 0.14], feathers);
+  }
+  const legs = [], arms = [];
+  for (const s of [-1, 1]) {
+    legs.push(legBiped(g, [-0.18, 1.72, s * 0.3], P, mat, { len: 1.72, thigh: 0.27, toe: 0.4, claw: 0.13, sickle: true }));
+    const arm = armTheropod(g, [0.88, 1.86, s * 0.38], P, mat, { len: 0.95, bulk: 0.75, claw: 0.13 });
+    arms.push(arm);
+    // primary flight feathers along forearm + hand, coverts along upper arm
+    for (let i = 0; i < 8; i++) {
+      const t = i / 7;
+      feather(arm, [lerp(0.2, 0.8, t), lerp(-0.42, -0.8, t), s * (0.16 + t * 0.08)],
+        1.25 - t * 0.35, 0.24, i % 2 ? fmat : fmat2, [s * 0.55, s * -0.2, 2.45 - t * 0.55], feathers);
+    }
+    for (let i = 0; i < 5; i++)
+      feather(arm, [0.02 + i * 0.05, -0.12 - i * 0.1, s * 0.1], 0.5, 0.16, fmat, [s * 0.5, 0, 2.3], feathers);
+  }
+  return anim({ g, rib, head, jaw, lids, tail, feathers, legs, arms, dewlap: dewlap(g, [1.35, 2.12, 0], 0.2, 0.34, P, mat) });
+}
+
+function buildAllosaurus() {
+  const g = new THREE.Group();
+  const P = pal(0x4c5e63, 0x64787a, 0xc9c4ae, 0x2f3f45, 2.4);
+  const mat = skinMat(TEX.medium, 0xff7a33, { sssStr: 0.5 });
+  const rib = torsoBiped(g, P, mat, { bulk: 1.05, y: 2.05 });
+  tube(g, [[1.15, 2.32, 0], [1.7, 2.72, 0], [2.05, 2.92, 0]], [0.44, 0.34, 0.28], P, mat, { bulge: 0.1, wrinkle: 5 });
+  const { head, jaw, lids } = headTheropod(P, mat, {
+    len: 1.18, h: 0.46, w: 0.32, teeth: 10, tooth: 0.2,
+    extra: (head) => { // lacrimal brow horns, slightly asymmetric
+      for (const s of [-1, 1]) {
+        const lift = s > 0 ? 0.34 : 0.3;
+        spike(head, [0.42, 0.3, s * 0.24], [0.3, 0.3 + lift, s * 0.3], 0.11, MAT.horn, { bend: [-0.04, 0.05, s * 0.03] });
+        ell(head, [0.44, 0.26, s * 0.25], [0.2, 0.13, 0.13], pal(0x8a4a30, 0xa85a38, 0xa85a38), mat, { noise: 0.06 });
+      }
+    },
+  });
+  head.position.set(2.08, 2.98, 0); head.rotation.z = -0.05; g.add(head);
+  // low dorsal ridge of small spikes
+  for (let i = 0; i < 9; i++) {
+    const x = lerp(-1.6, 1.15, i / 8), y = 2.78 - Math.abs(x - 0.1) * 0.16;
+    spike(g, [x, y - 0.12, 0], [x - 0.09, y + 0.13, 0], 0.07, MAT.horn, { bend: [-0.03, 0.02, 0] });
+  }
+  const tail = chain(g, [[-0.95, 2.1, 0], [-2.2, 1.98, 0], [-3.5, 1.95, 0], [-4.7, 2.08, 0]],
+    [0.5, 0.36, 0.2, 0.04], P, mat, { bulge: 0.07 });
+  const legs = [], arms = [];
+  for (const s of [-1, 1]) {
+    legs.push(legBiped(g, [-0.18, 1.98, s * 0.44], P, mat, { len: 1.98, thigh: 0.4, toe: 0.5, claw: 0.2 }));
+    arms.push(armTheropod(g, [1.02, 1.98, s * 0.52], P, mat, { len: 0.95, bulk: 1.15, claw: 0.2 }));
+  }
+  return anim({ g, rib, head, jaw, lids, tail, legs, arms, dewlap: dewlap(g, [1.62, 2.42, 0], 0.3, 0.52, P, mat) });
+}
+
+function buildSpinosaurus() {
+  const g = new THREE.Group();
+  const P = pal(0x55604c, 0x71806a, 0xd6cba6, 0x3d4a3a, 2.0);
+  const mat = skinMat(TEX.medium, 0xff8438, { wet: 0.3, sssStr: 0.6 });
+  const rib = torsoBiped(g, P, mat, { bulk: 1.02, y: 1.95, tilt: 0.13 });
+  // sail: scalloped membrane with spine ribs showing through
+  const sailP = pal(0xb8502a, 0xc96a34, 0xe0a45c);
+  const sailMat = skinMat(TEX.fine, 0xff6a26, { double: true, sssStr: 1.1, wet: 0.2 });
+  const top = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10, x = lerp(-1.65, 1.05, t);
+    top.push([x, 2.62 + Math.sin(Math.PI * Math.pow(t, 0.85)) * 1.72 + (i % 2 ? -0.05 : 0.03)]);
+  }
+  plate(g, [[-1.75, 2.35], ...top, [1.2, 2.4], [0.4, 2.3], [-0.8, 2.32]], 0.07, sailP, sailMat, { flatUp: 0.4 });
+  top.forEach(([x, y], i) => {
+    if (i % 1 === 0) tube(g, [[x, 2.3, 0], [x - 0.03, (2.3 + y) / 2, 0], [x - 0.05, y - 0.04, 0]],
+      [0.055, 0.045, 0.03], pal(0x6e3a22, 0x7d452a, 0x7d452a), mat, { radial: 8, bulge: 0.02 });
+  });
+  tube(g, [[1.1, 2.2, 0], [1.62, 2.48, 0], [2.0, 2.55, 0]], [0.4, 0.3, 0.24], P, mat, { bulge: 0.08, wrinkle: 6 });
+  const { head, jaw, lids } = headTheropod(P, mat, {
+    len: 1.55, h: 0.34, w: 0.26, teeth: 13, tooth: 0.17, nostrilX: 0.52, eyeR: 0.095,
+    extra: (head) => { // small crest + terminal rosette bump on the snout
+      plate(head, [[0.18, 0.3], [0.34, 0.58], [0.52, 0.34]], 0.05, sailP, sailMat, {});
+      ell(head, [1.52, 0.02, 0], [0.2, 0.13, 0.17], P, mat, { noise: 0.04 });
+    },
+  });
+  head.position.set(2.02, 2.58, 0); head.rotation.z = -0.12; g.add(head);
+  const tailPts = [[-0.95, 2.0, 0], [-2.2, 1.85, 0], [-3.45, 1.8, 0], [-4.6, 1.95, 0]];
+  const tail = chain(g, tailPts, [0.48, 0.34, 0.2, 0.05], P, mat, { bulge: 0.06 });
+  // paddle fin segments riding the tail chain
+  const finH = [0.32, 0.52, 0.42];
+  tail.forEach((seg, i) => {
+    const d = tailPts[i + 1][0] - tailPts[i][0], h = finH[i];
+    plate(seg, [[0.05, 0.08], [d * 0.45, h], [d * 0.95, h * 0.55], [d * 0.95, -h * 0.75], [d * 0.4, -h * 0.95], [0.05, -0.1]],
+      0.05, sailP, sailMat, { flatUp: 0.2 });
+  });
+  const legs = [], arms = [];
+  for (const s of [-1, 1]) {
+    legs.push(legBiped(g, [-0.2, 1.88, s * 0.44], P, mat, { len: 1.88, thigh: 0.38, toe: 0.52, claw: 0.16 }));
+    arms.push(armTheropod(g, [0.98, 1.9, s * 0.5], P, mat, { len: 1.35, bulk: 1.25, claw: 0.24, thumb: true }));
+  }
+  return anim({ g, rib, head, jaw, lids, tail, legs, arms, dewlap: dewlap(g, [1.55, 2.2, 0], 0.26, 0.44, P, mat) });
+}
+
+function buildParasaurolophus() {
+  const g = new THREE.Group();
+  const P = pal(0x9a6a34, 0xb98a4c, 0xe8d6ac, 0x6e4a22, 2.8);
+  const mat = skinMat(TEX.medium, 0xff8a3d, { sssStr: 0.6 });
+  const rib = torsoBiped(g, P, mat, { bulk: 0.98, y: 2.1, tilt: 0.16 });
+  tube(g, [[1.05, 2.42, 0], [1.55, 2.95, 0], [1.85, 3.3, 0]], [0.4, 0.3, 0.24], P, mat, { bulge: 0.09, wrinkle: 6 });
+  const head = new THREE.Group(), lids = [];
+  ell(head, [0.12, 0.05, 0], [0.42, 0.36, 0.27], P, mat, { noise: 0.035 });
+  ell(head, [0.58, -0.06, 0], [0.5, 0.2, 0.3], P, mat, { noise: 0.025 });               // duck bill, wide + flat
+  ell(head, [0.98, -0.1, 0], [0.24, 0.13, 0.32], pal(0x6e5638, 0x7d6440, 0x7d6440), MAT.beak, { noise: 0.02 });
+  for (const s of [-1, 1]) {
+    eye(head, [0.24, 0.18, s * 0.24], 0.095, s, P, mat, lids, {});
+    nostril(head, [0.72, 0.08, s * 0.2], 0.07, s, P, mat);
+  }
+  const jaw = new THREE.Group(); jaw.position.set(-0.05, -0.24, 0); head.add(jaw);
+  tube(jaw, [[0, 0, 0], [0.55, -0.1, 0], [1.0, -0.06, 0]], [0.17, 0.13, 0.08], P, mat, { bulge: 0.08 });
+  ell(jaw, [0.5, 0.0, 0], [0.42, 0.08, 0.17], pal(0x9a4a52, 0x9a4a52, 0x9a4a52), MAT.tongue, { noise: 0.015 });
+  // the great hollow crest sweeping back over the neck
+  tube(head, [[0.32, 0.3, 0], [0.05, 0.72, 0], [-0.55, 0.98, 0], [-1.25, 1.02, 0], [-1.7, 0.92, 0]],
+    [0.17, 0.15, 0.12, 0.09, 0.05], pal(0xa83c26, 0xbc5230, 0xd98a52), mat, { bulge: 0.03, wrinkle: 9 });
+  head.position.set(1.88, 3.38, 0); head.rotation.z = -0.1; g.add(head);
+  const tail = chain(g, [[-0.95, 2.15, 0], [-2.25, 2.05, 0], [-3.55, 2.05, 0], [-4.7, 2.2, 0]],
+    [0.52, 0.38, 0.22, 0.04], P, mat, { bulge: 0.06 });
+  const legs = [], arms = [];
+  for (const s of [-1, 1]) {
+    legs.push(legBiped(g, [-0.2, 2.02, s * 0.44], P, mat, { len: 2.02, thigh: 0.4, toe: 0.46, claw: 0.1 }));
+    // longer forelimbs with hoof-like fingers (facultative quadruped)
+    const arm = new THREE.Group(); arm.position.set(0.95, 2.0, s * 0.48); g.add(arm); arms.push(arm);
+    ell(arm, [0, -0.3, 0], [0.2, 0.42, 0.17], P, mat, { rot: [0, 0, -0.12] });
+    tube(arm, [[0.06, -0.62, 0], [0.14, -1.15, s * 0.03], [0.2, -1.55, s * 0.05]], [0.13, 0.1, 0.09], P, mat, { bulge: 0.1 });
+    [-0.09, 0, 0.09].forEach((dz) =>
+      spike(arm, [0.2, -1.58, s * 0.05 + dz], [0.34, -1.72, s * 0.05 + dz * 1.5], 0.045, MAT.horn, { bend: [0.02, 0.03, 0] }));
+  }
+  return anim({ g, rib, head, jaw, lids, tail, legs, arms, dewlap: dewlap(g, [1.5, 2.62, 0], 0.34, 0.68, P, mat) });
+}
+
+function buildTriceratops() {
+  const g = new THREE.Group();
+  const P = pal(0x6e5c40, 0x8a7552, 0xcbb98f, 0x54432c, 1.8);
+  const mat = skinMat(TEX.coarse, 0xff8438, { normal: 1, sssStr: 0.45 });
+  ell(g, [-0.55, 1.62, 0], [1.15, 0.85, 0.78], P, mat);
+  const rib = ell(g, [0.55, 1.66, 0], [1.05, 0.88, 0.8], P, mat);
+  ell(g, [0, 1.18, 0], [1.45, 0.62, 0.74], P, mat);                       // low belly
+  ell(g, [1.15, 1.95, 0], [0.62, 0.55, 0.62], P, mat);                    // shoulder hump
+  tube(g, [[1.35, 1.8, 0], [1.85, 1.62, 0], [2.15, 1.5, 0]], [0.62, 0.52, 0.44], P, mat, { bulge: 0.06, wrinkle: 4 });
+  const head = new THREE.Group(), lids = [];
+  head.position.set(2.2, 1.52, 0); head.rotation.z = -0.14; g.add(head);
+  // frill: scalloped shield with epoccipital bumps around the rim
+  const frillP = pal(0x9a5c34, 0xb07240, 0xd9a86a);
+  const rim = [];
+  for (let i = 0; i <= 22; i++) {
+    const a = i / 22 * Math.PI * 2, r = 1.08 + Math.sin(a * 11) * 0.045;
+    rim.push([Math.cos(a) * r * 0.92, Math.sin(a) * r + 0.28]);
+  }
+  const frill = plate(head, rim, 0.11, frillP, mat, { pos: [-0.32, 0.1, 0], rot: [0, Math.PI / 2, 0.12], flatUp: 0.35 });
+  for (let i = 0; i < 13; i++) {
+    const a = i / 12 * Math.PI * 1.55 + Math.PI * 0.72; // around the top/side rim
+    const y = Math.sin(a) * 1.12 + 0.38, z = Math.cos(a) * 1.0;
+    spike(head, [-0.4, y, z], [-0.58, y + Math.sin(a) * 0.16, z + Math.cos(a) * 0.16], 0.085, MAT.horn, {});
+  }
+  ell(head, [0.18, 0.02, 0], [0.62, 0.5, 0.44], P, mat, { noise: 0.04 });  // skull
+  ell(head, [0.72, -0.18, 0], [0.5, 0.36, 0.32], P, mat, { noise: 0.035 }); // face / nasal mass
+  for (const s of [-1, 1]) {
+    eye(head, [0.42, 0.22, s * 0.4], 0.1, s, P, mat, lids, {});
+    nostril(head, [1.05, -0.05, s * 0.2], 0.09, s, P, mat);
+    const hornLen = s > 0 ? 1.42 : 1.34; // slight asymmetry
+    spike(head, [0.5, 0.42, s * 0.3], [0.5 + hornLen * 0.82, 0.42 + hornLen * 0.58, s * 0.38], 0.13, MAT.horn,
+      { bend: [0.1, 0.14, s * 0.02] });
+    spike(head, [0.05, -0.28, s * 0.46], [-0.12, -0.42, s * 0.72], 0.1, MAT.horn, {}); // cheek horn
+  }
+  spike(head, [0.95, 0.18, 0], [1.32, 0.72, 0], 0.14, MAT.horn, { bend: [0.06, 0.08, 0] }); // nose horn
+  spike(head, [1.12, -0.3, 0], [1.34, -0.62, 0], 0.15, MAT.beak, { bend: [0.1, -0.02, 0] }); // hooked beak
+  const jaw = new THREE.Group(); jaw.position.set(0.05, -0.42, 0); head.add(jaw);
+  tube(jaw, [[0, 0, 0], [0.6, -0.14, 0], [1.05, -0.12, 0]], [0.26, 0.2, 0.11], P, mat, { bulge: 0.1 });
+  ell(jaw, [0.55, -0.02, 0], [0.45, 0.09, 0.2], pal(0x9a4a52, 0x9a4a52, 0x9a4a52), MAT.tongue, { noise: 0.015 });
+  const tail = chain(g, [[-1.55, 1.75, 0], [-2.5, 1.45, 0], [-3.3, 1.15, 0], [-3.95, 0.95, 0]],
+    [0.5, 0.34, 0.2, 0.05], P, mat, { bulge: 0.05 });
+  const legs = [];
+  for (const s of [-1, 1]) {
+    legs.push(legQuad(g, [-0.95, 1.5, s * 0.58], P, mat, { len: 1.5, r: 0.42 }));
+    legs.push(legQuad(g, [0.95, 1.52, s * 0.56], P, mat, { len: 1.52, r: 0.38, wrinkle: 5 }));
+  }
+  return anim({ g, rib, head, jaw, lids, tail, legs, dewlap: dewlap(g, [1.95, 1.25, 0], 0.36, 0.55, P, mat) });
+}
+
+function buildStegosaurus() {
+  const g = new THREE.Group();
+  const P = pal(0x5c6638, 0x77824c, 0xcac08e, 0x424c28, 2.0);
+  const mat = skinMat(TEX.coarse, 0xff8438, { normal: 0.95, sssStr: 0.45 });
+  ell(g, [-0.7, 1.95, 0], [1.05, 0.82, 0.72], P, mat);                    // high hips
+  const rib = ell(g, [0.35, 1.82, 0], [1.05, 0.8, 0.7], P, mat);
+  ell(g, [1.15, 1.5, 0], [0.8, 0.66, 0.62], P, mat);                      // lower shoulders
+  ell(g, [0, 1.3, 0], [1.5, 0.6, 0.68], P, mat);
+  tube(g, [[1.6, 1.42, 0], [2.15, 1.08, 0], [2.5, 0.88, 0]], [0.42, 0.3, 0.22], P, mat, { bulge: 0.06, wrinkle: 5 });
+  const head = new THREE.Group(), lids = [];
+  head.position.set(2.55, 0.86, 0); head.rotation.z = -0.18; g.add(head);
+  ell(head, [0.1, 0.05, 0], [0.4, 0.3, 0.24], P, mat, { noise: 0.04 });
+  ell(head, [0.5, -0.08, 0], [0.42, 0.18, 0.19], P, mat, { noise: 0.03 });
+  spike(head, [0.82, -0.12, 0], [1.0, -0.3, 0], 0.11, MAT.beak, { bend: [0.05, 0, 0] });
+  for (const s of [-1, 1]) {
+    eye(head, [0.26, 0.18, s * 0.22], 0.075, s, P, mat, lids, {});
+    nostril(head, [0.72, 0.02, s * 0.13], 0.055, s, P, mat);
+  }
+  const jaw = new THREE.Group(); jaw.position.set(0, -0.2, 0); head.add(jaw);
+  tube(jaw, [[0, 0, 0], [0.5, -0.1, 0], [0.88, -0.08, 0]], [0.16, 0.12, 0.07], P, mat, { bulge: 0.08 });
+  // throat ossicles: cluster of small bony nodules
+  for (let i = 0; i < 14; i++) {
+    const a = rnd() * Math.PI * 2, rr = rnd() * 0.3;
+    ell(g, [2.05 + Math.cos(a) * rr * 0.7, 0.78 + Math.sin(a) * rr * 0.55, Math.sin(a * 2.3) * 0.24],
+      [0.09, 0.075, 0.09], pal(0x8a7a52, 0x9a8a5e, 0x9a8a5e), mat, { noise: 0.07, seg: 12 });
+  }
+  // alternating dorsal plates, biggest over the hips
+  const plateP = pal(0xa84a26, 0xc05e30, 0xe09a58);
+  const plateMat = skinMat(TEX.armor, 0xff6a26, { double: true, sssStr: 0.95, normal: 0.7 });
+  const plateData = [
+    [-2.15, 2.15, 0.55], [-1.55, 2.5, 0.85], [-0.95, 2.72, 1.12], [-0.3, 2.78, 1.22],
+    [0.35, 2.66, 1.1], [0.95, 2.42, 0.88], [1.45, 2.12, 0.62],
+  ];
+  plateData.forEach(([x, y, h], i) => {
+    const z = (i % 2 ? 0.17 : -0.17), w = h * 0.62;
+    const pts = [[-w, 0], [-w * 0.92, h * 0.45], [-w * 0.45, h * 0.85], [0.02, h], [w * 0.55, h * 0.8], [w * 0.9, h * 0.4], [w * 0.8, 0]];
+    plate(g, pts, 0.09, plateP, plateMat, { pos: [x, y - 0.18, z], rot: [(i % 2 ? -1 : 1) * 0.1, 0, -0.08 + (i % 3) * 0.03] });
+  });
+  const tailPts = [[-1.6, 2.05, 0], [-2.7, 1.85, 0], [-3.75, 1.75, 0], [-4.65, 1.9, 0]];
+  const tail = chain(g, tailPts, [0.46, 0.32, 0.2, 0.09], P, mat, { bulge: 0.05 });
+  // thagomizer: two pairs of tail spikes on the last segment
+  const tip = new THREE.Group(); tip.position.set(-0.9, 0.15, 0); tail[2].add(tip);
+  for (const s of [-1, 1]) {
+    spike(tip, [0.25, 0.05, s * 0.1], [-0.55, 0.42, s * 0.62], 0.085, MAT.horn, { bend: [-0.08, 0.08, s * 0.06] });
+    spike(tip, [-0.15, 0.02, s * 0.08], [-0.95, 0.3, s * 0.5], 0.075, MAT.horn, { bend: [-0.08, 0.06, s * 0.05] });
+  }
+  const legs = [];
+  for (const s of [-1, 1]) {
+    legs.push(legQuad(g, [-0.95, 1.78, s * 0.55], P, mat, { len: 1.78, r: 0.44 }));
+    legs.push(legQuad(g, [1.05, 1.34, s * 0.5], P, mat, { len: 1.34, r: 0.32, wrinkle: 5 }));
+  }
+  return anim({ g, rib, head, jaw, lids, tail, legs, dewlap: dewlap(g, [2.2, 0.95, 0], 0.26, 0.42, P, mat) });
+}
+
+function buildAnkylosaurus() {
+  const g = new THREE.Group();
+  const P = pal(0x66582f, 0x7d6c3e, 0xbfb088, 0x4c3f22, 1.6);
+  const mat = skinMat(TEX.coarse, 0xff8438, { normal: 1, sssStr: 0.4 });
+  const armorMat = skinMat(TEX.armor, 0xff7a30, { normal: 1.1, sssStr: 0.35 });
+  const armorP = pal(0x4e4026, 0x63522f, 0x8a7648);
+  ell(g, [-0.4, 1.12, 0], [1.35, 0.72, 1.02], P, mat);
+  const rib = ell(g, [0.65, 1.14, 0], [1.05, 0.7, 0.98], P, mat);
+  ell(g, [0.1, 0.78, 0], [1.55, 0.5, 0.95], P, mat);
+  // rows of keeled scutes over the back + flank spikes
+  for (let ix = 0; ix < 7; ix++) {
+    const x = lerp(-1.55, 1.45, ix / 6);
+    for (const zr of [-0.78, -0.42, 0, 0.42, 0.78]) {
+      const y = 1.82 - Math.abs(zr) * 0.52 - Math.pow(Math.abs(x - 0.1) / 1.9, 2) * 0.35;
+      const sc = 0.24 - Math.abs(zr) * 0.05 + (ix % 2) * 0.02;
+      ell(g, [x + (zr === 0 ? 0.06 : -0.03), y, zr * 1.08], [sc * 1.25, sc * 0.62, sc], armorP, armorMat,
+        { noise: 0.09, seg: 16, rot: [zr * 0.55, 0, -0.06] });
+      if (Math.abs(zr) > 0.7)
+        spike(g, [x, y - 0.08, zr * 1.12], [x - 0.22, y + 0.12, zr * 1.62], 0.1, MAT.horn, { bend: [-0.05, 0.03, Math.sign(zr) * 0.05] });
+    }
+  }
+  tube(g, [[1.45, 1.12, 0], [1.9, 1.02, 0], [2.2, 0.95, 0]], [0.55, 0.46, 0.4], P, mat, { bulge: 0.04, wrinkle: 4 });
+  const head = new THREE.Group(), lids = [];
+  head.position.set(2.28, 0.95, 0); head.rotation.z = -0.1; g.add(head);
+  ell(head, [0.12, 0.02, 0], [0.55, 0.36, 0.46], P, mat, { noise: 0.05 });
+  ell(head, [0.62, -0.1, 0], [0.42, 0.24, 0.38], P, mat, { noise: 0.04 });
+  spike(head, [0.92, -0.18, 0], [1.1, -0.36, 0], 0.13, MAT.beak, { bend: [0.04, 0, 0] });
+  for (const s of [-1, 1]) {
+    eye(head, [0.36, 0.16, s * 0.42], 0.08, s, P, mat, lids, {});
+    nostril(head, [0.85, 0.02, s * 0.22], 0.07, s, P, mat);
+    spike(head, [-0.18, 0.12, s * 0.44], [-0.55, 0.2, s * 0.72], 0.11, MAT.horn, {});   // cheek horn
+    spike(head, [-0.05, -0.22, s * 0.46], [-0.38, -0.34, s * 0.68], 0.09, MAT.horn, {}); // jaw horn
+    ell(head, [0.05, 0.34, s * 0.24], [0.3, 0.13, 0.26], armorP, armorMat, { noise: 0.08, seg: 14 });
+  }
+  ell(head, [0.42, 0.32, 0], [0.36, 0.14, 0.3], armorP, armorMat, { noise: 0.08, seg: 14 });
+  const jaw = new THREE.Group(); jaw.position.set(0, -0.28, 0); head.add(jaw);
+  tube(jaw, [[0, 0, 0], [0.55, -0.1, 0], [0.95, -0.08, 0]], [0.2, 0.15, 0.09], P, mat, { bulge: 0.08 });
+  const tailPts = [[-1.65, 1.15, 0], [-2.75, 0.98, 0], [-3.8, 0.92, 0], [-4.7, 0.95, 0]];
+  const tail = chain(g, tailPts, [0.44, 0.3, 0.2, 0.13], P, mat, { bulge: 0.04 });
+  // tail club: two fused lobes on the last segment
+  const club = new THREE.Group(); club.position.set(-0.92, 0.03, 0); tail[2].add(club);
+  for (const s of [-1, 1]) {
+    ell(club, [-0.18, 0, s * 0.3], [0.52, 0.36, 0.34], armorP, armorMat, { noise: 0.08 });
+    spike(club, [-0.45, 0.12, s * 0.42], [-0.85, 0.3, s * 0.66], 0.1, MAT.horn, {});
+    spike(club, [-0.5, -0.1, s * 0.4], [-0.9, -0.22, s * 0.62], 0.09, MAT.horn, {});
+  }
+  ell(club, [-0.32, 0, 0], [0.55, 0.4, 0.42], armorP, armorMat, { noise: 0.08 });
+  const legs = [];
+  for (const s of [-1, 1]) {
+    legs.push(legQuad(g, [-1.0, 1.02, s * 0.72], P, mat, { len: 1.02, r: 0.4 }));
+    legs.push(legQuad(g, [1.0, 1.04, s * 0.68], P, mat, { len: 1.04, r: 0.36, wrinkle: 5 }));
+  }
+  return anim({ g, rib, head, jaw, lids, tail, legs, dewlap: dewlap(g, [2.0, 0.82, 0], 0.3, 0.4, P, mat) });
+}
+
+function buildBrachiosaurus() {
+  const g = new THREE.Group();
+  const P = pal(0x707a5c, 0x8a9472, 0xd2cdaa, 0x565f46, 1.5);
+  const mat = skinMat(TEX.coarse, 0xff8a3d, { normal: 0.9, sssStr: 0.5 });
+  ell(g, [-0.85, 2.85, 0], [1.25, 0.95, 0.82], P, mat);
+  const rib = ell(g, [0.45, 3.15, 0], [1.3, 1.05, 0.88], P, mat, { rot: [0, 0, 0.1] });
+  ell(g, [-0.2, 2.45, 0], [1.7, 0.72, 0.8], P, mat);
+  ell(g, [1.25, 3.55, 0], [0.75, 0.62, 0.66], P, mat);                    // withers
+  // long neck as a spring chain, head riding the last segment
+  const neckPts = [[1.45, 3.45, 0], [2.35, 4.75, 0], [3.05, 6.0, 0], [3.6, 7.15, 0]];
+  const neck = chain(g, neckPts, [0.66, 0.52, 0.42, 0.32], P, mat, { bulge: 0.05, wrinkle: 3.2 });
+  const head = new THREE.Group(), lids = [];
+  head.position.set(0.55, 1.15, 0); head.rotation.z = -0.32; neck[2].add(head);
+  ell(head, [0.08, 0.05, 0], [0.44, 0.36, 0.28], P, mat, { noise: 0.035 });
+  ell(head, [0.52, -0.08, 0], [0.46, 0.24, 0.24], P, mat, { noise: 0.03 });
+  ell(head, [0.3, 0.42, 0], [0.3, 0.26, 0.24], P, mat, { noise: 0.04 });  // nasal crest bump
+  for (const s of [-1, 1]) {
+    eye(head, [0.28, 0.16, s * 0.26], 0.085, s, P, mat, lids, {});
+    nostril(head, [0.42, 0.48, s * 0.13], 0.075, s, P, mat);              // nostrils atop the crest
+  }
+  teethRow(head, 0.55, 0.9, -0.26, 0.13, 6, 0.09, -1);
+  const jaw = new THREE.Group(); jaw.position.set(-0.05, -0.28, 0); head.add(jaw);
+  tube(jaw, [[0, 0, 0], [0.5, -0.12, 0], [0.9, -0.08, 0]], [0.18, 0.13, 0.08], P, mat, { bulge: 0.08 });
+  ell(jaw, [0.45, -0.02, 0], [0.4, 0.08, 0.15], pal(0x9a4a52, 0x9a4a52, 0x9a4a52), MAT.tongue, { noise: 0.015 });
+  const tail = chain(g, [[-1.95, 2.95, 0], [-3.3, 2.55, 0], [-4.6, 2.05, 0], [-5.8, 1.6, 0]],
+    [0.58, 0.4, 0.24, 0.05], P, mat, { bulge: 0.05 });
+  const legs = [];
+  for (const s of [-1, 1]) {
+    legs.push(legQuad(g, [-1.05, 2.62, s * 0.62], P, mat, { len: 2.62, r: 0.5 }));
+    legs.push(legQuad(g, [1.05, 3.05, s * 0.6], P, mat, { len: 3.05, r: 0.46, wrinkle: 2.6 }));
+  }
+  // throat skin hanging from the lower neck segment
+  const dew = dewlap(neck[0], [0.75, 1.05, 0], 0.4, 0.85, P, mat);
+  return anim({ g, rib, head, jaw, lids, tail, neck, legs, dewlap: dew });
+}
+
+// ---------- Scene ----------
+const params = new URLSearchParams(location.search);
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xc4d8d2, 95, 240);
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 600);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+document.body.appendChild(renderer.domElement);
+
+// Gradient sky dome with sun glow
+const sky = new THREE.Mesh(new THREE.SphereGeometry(320, 24, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { uSun: { value: SUN_DIR } },
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: `varying vec3 vDir; uniform vec3 uSun;
+    void main(){
+      float h = clamp(vDir.y, -0.08, 1.0);
+      vec3 col = mix(vec3(0.85,0.89,0.85), vec3(0.42,0.64,0.78), pow(max(h,0.0), 0.62));
+      float s = max(dot(normalize(vDir), uSun), 0.0);
+      col += vec3(1.0,0.82,0.55) * (pow(s, 220.0) * 1.4 + pow(s, 9.0) * 0.22);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+}));
+scene.add(sky);
+scene.add(new THREE.HemisphereLight(0xdcecf5, 0x55663f, 0.95));
+const sun = new THREE.DirectionalLight(0xfff0d4, 2.6);
+sun.position.copy(SUN_DIR).multiplyScalar(85);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -58, right: 58, top: 58, bottom: -58, near: 10, far: 220 });
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0xbcd8ff, 0.85); // cool back/rim light for the SSS fresnel to play against
+rim.position.set(-42, 30, -58); scene.add(rim);
+
+// Ground with gentle undulation away from the showcase clearing
+const groundGeo = new THREE.PlaneGeometry(300, 300, 72, 72);
+groundGeo.rotateX(-Math.PI / 2);
+{
+  const pa = groundGeo.attributes.position;
+  for (let i = 0; i < pa.count; i++) {
+    const x = pa.getX(i), z = pa.getZ(i), d = Math.hypot(x, z + 4);
+    pa.setY(i, (fbm(x * 0.03, 0, z * 0.03) - 0.5) * 7 * sstep(52, 120, d) - sstep(95, 150, d) * 2);
+  }
+  groundGeo.computeVertexNormals();
+}
+const ground = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({ map: groundTex, color: 0xc3cdb0, roughness: 1 }));
+ground.receiveShadow = true; scene.add(ground);
+const clearing = new THREE.Mesh(new THREE.CircleGeometry(44, 40),
+  new THREE.MeshStandardMaterial({ color: 0x9a8a62, transparent: true, opacity: 0.28, roughness: 1 }));
+clearing.rotation.x = -Math.PI / 2; clearing.position.set(0, 0.02, -2); clearing.receiveShadow = true; scene.add(clearing);
+
+// Vegetation + rocks (smoothed forms, same language as the animals)
+const barkP = pal(0x4c3a28, 0x5e4832, 0x3e3020);
+const barkMat = skinMat(TEX.coarse, 0xff8a3d, { normal: 1.1, sssStr: 0.25 });
+const leafP = pal(0x2f5226, 0x40682f, 0x5d7f3e);
+const leafMat = addSSS(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), 0x7ac74f, 0.55);
+function tree(x, z, s) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); g.scale.setScalar(s);
+  g.rotation.y = rnd() * 6.28; scene.add(g);
+  const lean = (rnd() - 0.5) * 0.5;
+  tube(g, [[0, -0.3, 0], [lean * 0.4, 2.6, 0], [lean, 5.2, 0]], [0.42, 0.3, 0.17], barkP, barkMat, { bulge: 0.05, noise: 0.05, wrinkle: 2.2 });
+  for (let i = 0; i < 4; i++) {
+    const a = i / 4 * 6.28 + rnd();
+    tube(g, [[lean * 0.8, 4.4, 0], [lean + Math.cos(a) * 1.5, 5.6 + rnd(), Math.sin(a) * 1.5]],
+      [0.13, 0.05], barkP, barkMat, { radial: 8, noise: 0.05 });
+  }
+  for (let i = 0; i < 11; i++) {
+    const a = rnd() * 6.28, rr = rnd() * 2.6;
+    ell(g, [lean + Math.cos(a) * rr, 6.1 + rnd() * 2.4, Math.sin(a) * rr],
+      [1.15 + rnd() * 1.15, 0.85 + rnd() * 0.75, 1.15 + rnd() * 1.15], leafP, leafMat, { noise: 0.3, seg: 16 });
+  }
+}
+for (let i = 0; i < 42; i++) {
+  const a = rnd() * Math.PI * 2, d = 50 + rnd() * 58;
+  const x = Math.cos(a) * d, z = Math.sin(a) * d - 6;
+  if (z > 34 && Math.abs(x) < 46) continue; // keep the camera side open
+  tree(x, z, 0.9 + rnd() * 1.15);
+}
+const fernMat = featherMat(0x648c46);
+for (let i = 0; i < 46; i++) {
+  const a = rnd() * Math.PI * 2, d = 17 + rnd() * 34;
+  const x = Math.cos(a) * d, z = Math.sin(a) * d * 0.72 - 2;
+  if (z > 24) continue;
+  const g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
+  for (let j = 0; j < 7; j++) {
+    const ang = j / 7 * Math.PI * 2 + rnd() * 0.5;
+    feather(g, [0, 0.05, 0], 0.8 + rnd() * 0.5, 0.34, fernMat, [Math.sin(ang) * 0.95, ang, Math.cos(ang) * 0.95], null);
+  }
+}
+{ // instanced grass tufts
+  const blade = new THREE.ConeGeometry(0.13, 0.5, 5);
+  blade.translate(0, 0.3, 0); blade.scale(1, 1, 0.4);
+  const grass = new THREE.InstancedMesh(blade, new THREE.MeshStandardMaterial({ roughness: 0.95 }), 1100);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), col = new THREE.Color();
+  for (let i = 0; i < 1100; i++) {
+    const a = rnd() * Math.PI * 2, d = 6 + Math.pow(rnd(), 0.7) * 52;
+    e.set((rnd() - 0.5) * 0.5, rnd() * 6.28, (rnd() - 0.5) * 0.5); q.setFromEuler(e);
+    const s = 0.45 + rnd() * 0.85;
+    m4.compose(new THREE.Vector3(Math.cos(a) * d, 0, Math.sin(a) * d * 0.75 - 2), q, new THREE.Vector3(s, s, s));
+    grass.setMatrixAt(i, m4);
+    grass.setColorAt(i, col.setHSL(0.27 + rnd() * 0.04, 0.4, 0.12 + rnd() * 0.1));
+  }
+  grass.receiveShadow = true; scene.add(grass);
+}
+const rockP = pal(0x6d6a62, 0x7e7a70, 0x55524c);
+const rockMat = skinMat(TEX.medium, 0xffc490, { normal: 0.45, sssStr: 0.12 });
+for (let i = 0; i < 22; i++) {
+  const a = rnd() * Math.PI * 2, d = 20 + rnd() * 46;
+  const x = Math.cos(a) * d, z = Math.sin(a) * d * 0.72 - 2;
+  if (z > 26) continue;
+  const s = 0.35 + rnd() * 1.15;
+  const r = ell(scene, [x, s * 0.32, z], [s * (1 + rnd() * 0.7), s * 0.72, s], rockP, rockMat, { noise: 0.14, seg: 16 });
+  r.rotation.y = rnd() * 6.28;
+}
+// soft cloud puffs
+const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, vertexColors: true, fog: false });
+for (let i = 0; i < 7; i++) {
+  const g = new THREE.Group();
+  g.position.set(-130 + rnd() * 260, 62 + rnd() * 34, -120 - rnd() * 60);
+  scene.add(g);
+  for (let j = 0; j < 5; j++) {
+    const m = ell(g, [j * 7 - 14 + rnd() * 4, rnd() * 2.4, rnd() * 5], [9 + rnd() * 7, 2.6 + rnd() * 1.6, 5 + rnd() * 3],
+      pal(0xffffff, 0xffffff, 0xe8eef2), cloudMat, { noise: 0.08, seg: 14 });
+    m.castShadow = m.receiveShadow = false;
+  }
+}
+
+// ---------- Roster (same eight, same showcase) ----------
+const CATS = ['Theropods', 'Sauropods', 'Horned & armored', 'Duck-billed'];
+const ROSTER = [
+  ['Velociraptor', 0, 0.62, buildVelociraptor, [-7, 13.5], -0.55, 'Turkey-sized, fully feathered, with a raised sickle claw on each foot.'],
+  ['Allosaurus', 0, 1.12, buildAllosaurus, [-18, 1], -0.3, 'Jurassic apex predator; the brow horns were likely for display.'],
+  ['Spinosaurus', 0, 1.18, buildSpinosaurus, [3, 2], -0.38, 'Sail-backed, croc-snouted, and built for the water\'s edge.'],
+  ['Parasaurolophus', 3, 1.02, buildParasaurolophus, [18.5, 6], -0.42, 'Its hollow crest worked like a resonating horn.'],
+  ['Brachiosaurus', 1, 1.38, buildBrachiosaurus, [-3, -18], -0.22, 'Longer front legs than hind — built to browse the treetops.'],
+  ['Triceratops', 2, 1.08, buildTriceratops, [-20, -13], -0.34, 'Brow horns over a meter long, behind a scalloped frill.'],
+  ['Stegosaurus', 2, 1.05, buildStegosaurus, [14.5, -13.5], -0.28, 'Alternating back plates and a spiked thagomizer tail.'],
+  ['Ankylosaurus', 2, 1.0, buildAnkylosaurus, [24.5, -6], -0.48, 'A walking fortress: armor scutes and a bony tail club.'],
+];
+const animals = ROSTER.map(([name, cat, size, build, pos, rotY, fact]) => {
+  const a = build();
+  a.g.scale.setScalar(size);
+  a.g.position.set(pos[0], 0, pos[1]);
+  a.g.rotation.y = rotY;
+  Object.assign(a, { name, cat, size, fact, baseRotY: rotY });
+  a.rib.userData.baseScale = a.rib.scale.clone();
+  if (a.head) a.head.userData.baseRot = a.head.rotation.clone();
+  scene.add(a.g);
+  return a;
+});
+
+// ---------- Orbit controls (drag / wheel / pinch / pan, damped) ----------
+const cam = {
+  target: new THREE.Vector3(0, 3.5, -3), goalTarget: new THREE.Vector3(0, 3.5, -3),
+  theta: 0, phi: 1.12, radius: 68, gTheta: 0, gPhi: 1.12, gRadius: 68,
+};
+function flyTo(pos, target, instant = false) {
+  const off = V3(pos).sub(V3(target));
+  cam.goalTarget.copy(V3(target));
+  cam.gRadius = clamp(off.length(), 5, 150);
+  cam.gPhi = clamp(Math.acos(clamp(off.y / off.length(), -1, 1)), 0.12, 1.5);
+  cam.gTheta = Math.atan2(off.x, off.z);
+  if (instant) { cam.theta = cam.gTheta; cam.phi = cam.gPhi; cam.radius = cam.gRadius; cam.target.copy(cam.goalTarget); }
+}
+function frameAnimals(list, instant = false) {
+  const c = new THREE.Vector3();
+  list.forEach(a => c.add(a.g.position)); c.divideScalar(list.length);
+  let spread = 10;
+  list.forEach(a => { spread = Math.max(spread, a.g.position.distanceTo(c) + 8 * a.size); });
+  const dist = clamp(spread * 1.38 / Math.min(1, camera.aspect * 0.62), 22, 140);
+  flyTo([c.x + dist * 0.16, dist * 0.34, c.z + dist * 0.92], [c.x, 3.2, c.z], instant);
+}
+const pointers = new Map(); let downAt = [0, 0], pinchD = 0;
+const el = renderer.domElement;
+el.style.touchAction = 'none';
+el.addEventListener('pointerdown', (e) => {
+  el.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  downAt = [e.clientX, e.clientY];
+  if (pointers.size === 2) { const p = [...pointers.values()]; pinchD = Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]); }
+});
+el.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId)) { hover(e); return; }
+  const prev = pointers.get(e.pointerId);
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pointers.size === 2) {
+    const p = [...pointers.values()], d = Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]);
+    if (pinchD > 0) cam.gRadius = clamp(cam.gRadius * pinchD / d, 5, 150);
+    pinchD = d; return;
+  }
+  const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
+  if (e.buttons === 2 || e.buttons === 4) { // pan
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+    cam.goalTarget.addScaledVector(right, -dx * cam.radius * 0.0011).addScaledVector(up, dy * cam.radius * 0.0011);
+    cam.goalTarget.y = clamp(cam.goalTarget.y, 0.4, 30);
+  } else {
+    cam.gTheta -= dx * 0.0052;
+    cam.gPhi = clamp(cam.gPhi - dy * 0.0042, 0.12, 1.5);
+  }
+});
+const endPointer = (e) => {
+  const wasClick = pointers.size === 1 && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 6;
+  pointers.delete(e.pointerId);
+  if (wasClick && e.type === 'pointerup') clickAnimal(e);
+};
+el.addEventListener('pointerup', endPointer);
+el.addEventListener('pointercancel', endPointer);
+el.addEventListener('wheel', (e) => { e.preventDefault(); cam.gRadius = clamp(cam.gRadius * Math.exp(e.deltaY * 0.0011), 5, 150); }, { passive: false });
+el.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---------- Filters, hover, click-to-zoom (as in the original) ----------
+const tip = document.getElementById('tip');
+const btns = document.getElementById('btns');
+let active = -1;
+function show(cat, instant = false) {
+  active = cat;
+  animals.forEach(a => { a.g.visible = cat < 0 || a.cat === cat; });
+  [...btns.children].forEach((b, i) => b.classList.toggle('on', i - 1 === cat));
+  frameAnimals(animals.filter(a => a.g.visible), instant);
+}
+[`All (${animals.length})`, ...CATS].forEach((label, i) => {
+  const b = document.createElement('button');
+  b.textContent = label; b.onclick = () => show(i - 1); btns.appendChild(b);
+});
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+function pick(e) {
+  ptr.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObjects(animals.filter(a => a.g.visible).map(a => a.g), true)[0];
+  if (!hit) return null;
+  return animals.find(a => { let o = hit.object; while (o) { if (o === a.g) return true; o = o.parent; } return false; }) || null;
+}
+function hover(e) {
+  const a = pick(e);
+  tip.textContent = a ? `${a.name} • ${CATS[a.cat]}` : 'Hover to identify. Click an animal to zoom in.';
+  el.style.cursor = a ? 'pointer' : 'grab';
+}
+function clickAnimal(e) {
+  const a = pick(e);
+  if (!a) return;
+  tip.textContent = `${a.name} — ${a.fact}`;
+  const p = a.g.position, d = 7 + a.size * 10.5;
+  flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * a.size, p.z]);
+}
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- Idle life: breathing, look-around, springs, blinks ----------
+function spring(s, target, k, damp, dt) {
+  s.v += ((target - s.a) * k - s.v * damp) * dt;
+  s.a += s.v * dt;
+  return s.a;
+}
+const clock = new THREE.Clock();
+let firstFrame = true, frameCount = 0;
+function animate() {
+  if (!(params.has('still') && frameCount > 10)) requestAnimationFrame(animate);
+  frameCount++;
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  for (const a of animals) {
+    if (!a.g.visible) continue;
+    const ph = a.phase;
+    const br = Math.sin(t * 1.05 + ph);
+    const bs = a.rib.userData.baseScale;
+    a.rib.scale.set(bs.x * (1 + br * 0.012), bs.y * (1 + br * 0.02), bs.z * (1 + br * 0.028)); // breathing ribcage
+    a.g.position.y = br * 0.014 * a.size;
+    a.g.rotation.z = Math.sin(t * 0.42 + ph) * 0.007;                                            // weight shift
+    if (a.head) {
+      const hb = a.head.userData.baseRot;
+      a.head.rotation.y = hb.y + Math.sin(t * 0.34 + ph) * 0.24 + Math.sin(t * 0.11 + ph * 2.7) * 0.16;
+      a.head.rotation.z = hb.z + Math.sin(t * 0.5 + ph * 1.3) * 0.055 + br * 0.012;
+    }
+    if (a.jaw) a.jaw.rotation.z = -Math.pow(Math.max(0, Math.sin(t * 0.19 + ph * 3.1)), 6) * 0.17
+      - Math.max(0, Math.sin(t * 2.2 + ph)) * 0.012;                                              // occasional gape + micro chew
+    const blinkCycle = (t / (3.4 + (ph % 2.2)) + ph) % 1;
+    const blink = blinkCycle < 0.04 ? Math.sin(blinkCycle / 0.04 * Math.PI) : 0;
+    a.lids.forEach(lid => { lid.rotation.x = lid.userData.open + blink * 1.3; });
+    a.tail.forEach((seg, i) => {
+      const s = seg.userData.spring;
+      seg.rotation.y = spring(s, Math.sin(t * 1.12 - i * 0.85 + ph) * (0.05 + i * 0.035), 26, 4.6, dt);
+    });
+    a.tail.forEach((seg, i) => {
+      const s = seg.userData.spring;
+      if (s.az === undefined) { s.az = 0; s.vz = 0; }
+      const target = Math.sin(t * 0.88 - i * 0.7 + ph * 1.7) * 0.028;
+      s.vz += ((target - s.az) * 22 - s.vz * 4.4) * dt; s.az += s.vz * dt;
+      seg.rotation.z = s.az;
+    });
+    a.neck.forEach((seg, i) => {
+      const s = seg.userData.spring;
+      seg.rotation.y = Math.sin(t * 0.3 - i * 0.5 + ph) * 0.035;
+      seg.rotation.z = Math.sin(t * 0.42 - i * 0.45 + ph * 1.4) * 0.022 + br * 0.006;
+    });
+    if (a.dewlap) {
+      const s = a.dewlap.userData.spring;
+      a.dewlap.rotation.z = spring(s, Math.sin(t * 1.25 + ph * 2.1) * 0.09 + br * 0.02, 30, 3.4, dt);
+      a.dewlap.rotation.x = Math.sin(t * 0.95 + ph) * 0.05;
+    }
+    a.feathers.forEach((f, i) => {
+      const b = f.userData.baseRot;
+      f.rotation.x = b.x + Math.sin(t * 2.5 + ph + i * 0.65) * 0.045;
+      f.rotation.z = b.z + Math.sin(t * 1.9 + ph * 2 + i * 0.4) * 0.032;
+    });
+    a.legs.forEach((leg, i) => { leg.rotation.z = Math.sin(t * 0.42 + ph + i * Math.PI) * 0.011; });
+    (a.arms || []).forEach((arm, i) => { arm.rotation.z = Math.sin(t * 0.85 + ph + i * 2.4) * 0.035; });
+  }
+  // damped camera
+  const k = 1 - Math.exp(-dt * 4.2);
+  cam.theta += (cam.gTheta - cam.theta) * k;
+  cam.phi += (cam.gPhi - cam.phi) * k;
+  cam.radius += (cam.gRadius - cam.radius) * k;
+  cam.target.lerp(cam.goalTarget, k);
+  camera.position.set(
+    cam.target.x + cam.radius * Math.sin(cam.phi) * Math.sin(cam.theta),
+    cam.target.y + cam.radius * Math.cos(cam.phi),
+    cam.target.z + cam.radius * Math.sin(cam.phi) * Math.cos(cam.theta));
+  camera.lookAt(cam.target);
+  renderer.render(scene, camera);
+  if (firstFrame) {
+    firstFrame = false;
+    document.getElementById('load').remove();
+    window.__ready = true;
+    window.__stats = { animals: animals.map(a => a.name), triangles: renderer.info.render.triangles, calls: renderer.info.render.calls };
+    console.log('ready', JSON.stringify(window.__stats));
+  }
+}
+show(-1, true);
+if (params.has('shot')) {
+  document.getElementById('hud').style.display = 'none';
+  tip.style.display = 'none';
+  flyTo([23, 11, 43], [1, 3.2, -4], true);
+}
+const focusName = params.get('focus');
+if (focusName) {
+  const a = animals.find(x => x.name.toLowerCase() === focusName.toLowerCase());
+  if (a) {
+    const p = a.g.position, d = 7 + a.size * 10.5;
+    flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * a.size, p.z], true);
+    tip.textContent = `${a.name} — ${a.fact}`;
+  }
+}
+animate();
+// __END_OF_APP__
+</script>
+</body>
+</html>
