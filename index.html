@@ -7,7 +7,15 @@
 body{margin:0;overflow:hidden;font-family:system-ui,sans-serif;color:#f4f1e8;background:#22302a}
 #hud,#tip{position:absolute;background:rgba(20,28,23,.86);border-radius:10px;padding:10px 12px;z-index:2;backdrop-filter:blur(4px)}
 #hud{top:12px;left:12px;max-width:400px}
-h1{font-size:16px;margin:0 0 4px}
+#hudHead{display:flex;align-items:center;gap:8px}
+#hudToggle{font-size:15px;line-height:1;padding:5px 8px;flex:none}
+#hud.collapsed #hudBody{display:none}
+#hud.collapsed h1{display:none}
+#hud.collapsed{padding:7px 10px}
+h1{font-size:16px;margin:0}
+#raptorCtl{margin-top:7px;border-top:1px solid rgba(255,255,255,.18);padding-top:7px;font-size:12px}
+#raptorCtl label{display:inline-flex;align-items:center;gap:5px;margin-left:4px;vertical-align:middle}
+#gaitSpeed{width:86px;accent-color:#b06a2c}
 #hud p{margin:0 0 8px;font-size:12px;opacity:.85;line-height:1.4}
 button{background:#31483a;color:#fff;border:0;border-radius:6px;padding:6px 9px;margin:2px;cursor:pointer;font-size:13px}
 button.on{background:#b06a2c}
@@ -18,9 +26,13 @@ button.on{background:#b06a2c}
 </head>
 <body>
 <div id="load">Growing scales and feathers…</div>
-<div id="hud"><h1>Prehistoric Showcase — Realistic</h1>
-<p>Eight animals rebuilt with anatomical forms, procedural scale skin, feathers and idle life. Drag to orbit, scroll to zoom.</p>
-<div id="btns"></div></div>
+<div id="hud"><div id="hudHead"><button id="hudToggle" aria-label="Toggle options" aria-expanded="true">☰</button><h1>Prehistoric Showcase — Realistic</h1></div>
+<div id="hudBody">
+<p>Eight animals rebuilt with anatomical forms, procedural scale skin, feathers and idle life. The Velociraptor patrols with a foot-locked gait — try its pounce. Drag to orbit, scroll to zoom.</p>
+<div id="btns"></div>
+<div id="raptorCtl"><button id="patrolBtn">Raptor patrol: on</button><button id="pounceBtn">Raptor pounce!</button><label>Gait speed <input id="gaitSpeed" type="range" min="0.4" max="1.9" step="0.05" value="1"></label></div>
+</div></div>
+<script>if(innerWidth<=640){var h=document.getElementById('hud');h.classList.add('collapsed');document.getElementById('hudToggle').setAttribute('aria-expanded','false');}</script>
 <div id="tip">Hover to identify. Click an animal to zoom in.</div>
 <script type="module">
 // Three.js from CDN with fallbacks (app code first, library external).
@@ -412,18 +424,35 @@ function legBiped(g, hip, P, mat, o = {}) {
   const knee = [0.34 * L / 1.95, -L * 0.44, 0], ankle = [-0.04, -L * 0.8, 0];
   ell(grp, [0.1, -L * 0.22, 0], [tr * 1.25, L * 0.34, tr * 0.92], P, mat, { rot: [0, 0, -0.32] });
   ell(grp, [-0.12, -L * 0.1, side * tr * 0.3], [tr * 1.1, L * 0.26, tr * 0.85], P, mat, { rot: [0, 0, 0.25] }); // hamstring
-  tube(grp, [knee, [0.1, -L * 0.62, 0], ankle], [tr * 0.62, tr * 0.52, tr * 0.34], P, mat, { bulge: 0.16 });
-  tube(grp, [ankle, [0.06, -L * 0.94, 0]], [tr * 0.34, tr * 0.3], P, mat, { bulge: 0.05 });
+  // Articulated legs (raptor) get real knee + ankle pivots for two-bone IK foot
+  // locking; geometry is built offset into each pivot so the rest pose is identical.
+  const shin = new THREE.Group(), foot = new THREE.Group();
+  if (o.articulated) {
+    shin.position.set(...knee); grp.add(shin);
+    foot.position.set(ankle[0] - knee[0], ankle[1] - knee[1], 0); shin.add(foot);
+  }
+  const sub = (p, q) => o.articulated ? [p[0] - q[0], p[1] - q[1], (p[2] || 0) - (q[2] || 0)] : p;
+  const shinParent = o.articulated ? shin : grp, footParent = o.articulated ? foot : grp;
+  tube(shinParent, [sub(knee, knee), sub([0.1, -L * 0.62, 0], knee), sub(ankle, knee)],
+    [tr * 0.62, tr * 0.52, tr * 0.34], P, mat, { bulge: 0.16, xOff: o.articulated ? knee[0] : 0 });
+  tube(footParent, [sub(ankle, ankle), sub([0.06, -L * 0.94, 0], ankle)], [tr * 0.34, tr * 0.3], P, mat,
+    { bulge: 0.05, xOff: o.articulated ? ankle[0] : 0 });
   const footY = -L + 0.045;
   [-1, 0, 1].forEach((i) => {
     const sickle = o.sickle && i === -side; // raised inner toe with the big claw
     const base = [0.08, footY + (sickle ? 0.1 : 0.02), i * tr * 0.42];
     const tip = [0.08 + (o.toe ?? 0.42) * (i === 0 ? 1.12 : 0.92), footY + (sickle ? 0.16 : 0), i * tr * 0.95];
-    tube(grp, [base, [(base[0] + tip[0]) / 2, base[1] + 0.035, (base[2] + tip[2]) / 2], tip],
-      [tr * 0.26, tr * 0.22, tr * 0.17], P, mat, { bulge: 0.12, radial: 10 });
-    if (sickle) spike(grp, tip, [tip[0] + 0.3, tip[1] + 0.22, tip[2]], 0.055, MAT.claw, { bend: [0.1, 0.16, 0] });
-    else spike(grp, tip, [tip[0] + (o.claw ?? 0.17), footY - 0.015, tip[2] * 1.12], tr * 0.15, MAT.claw, { bend: [0.03, 0.045, 0] });
+    tube(footParent, [sub(base, ankle), sub([(base[0] + tip[0]) / 2, base[1] + 0.035, (base[2] + tip[2]) / 2], ankle), sub(tip, ankle)],
+      [tr * 0.26, tr * 0.22, tr * 0.17], P, mat, { bulge: 0.12, radial: 10, xOff: o.articulated ? ankle[0] : 0 });
+    const st = sub(tip, ankle);
+    if (sickle) spike(footParent, st, [st[0] + 0.3, st[1] + 0.22, st[2]], 0.055, MAT.claw, { bend: [0.1, 0.16, 0] });
+    else spike(footParent, st, [st[0] + (o.claw ?? 0.17), (o.articulated ? footY - ankle[1] : footY) - 0.015, st[2] * 1.12], tr * 0.15, MAT.claw, { bend: [0.03, 0.045, 0] });
   });
+  if (o.articulated) grp.userData.joints = {
+    shin, foot, knee, ankle,
+    l1: Math.hypot(knee[0], knee[1]), l2: Math.hypot(ankle[0] - knee[0], ankle[1] - knee[1]),
+    a1Rest: Math.atan2(knee[1], knee[0]), a2Rest: Math.atan2(ankle[1] - knee[1], ankle[0] - knee[0]),
+  };
   return grp;
 }
 // Quadruped column leg with toenails.
@@ -443,15 +472,23 @@ function armTheropod(g, shoulder, P, mat, o = {}) {
   const L = o.len ?? 0.85, side = Math.sign(shoulder[2]) || 1;
   const elbow = [L * 0.22, -L * 0.52, side * 0.08], wrist = [L * 0.62, -L * 0.78, side * 0.12];
   ell(grp, [0.02, -L * 0.2, 0], [0.17 * (o.bulk ?? 1), L * 0.32, 0.15 * (o.bulk ?? 1)], P, mat, { rot: [0, 0, -0.2] });
-  tube(grp, [elbow, wrist], [0.11 * (o.bulk ?? 1), 0.075 * (o.bulk ?? 1)], P, mat, { bulge: 0.14 });
+  // Articulated arms (raptor) get an elbow pivot so the forearm/claws can lag,
+  // follow through, and aim at a pounce target (claw IK). Rest pose unchanged.
+  const fore = new THREE.Group();
+  if (o.articulated) { fore.position.set(...elbow); grp.add(fore); }
+  const sub = (p) => o.articulated ? [p[0] - elbow[0], p[1] - elbow[1], (p[2] || 0) - (elbow[2] || 0)] : p;
+  const foreParent = o.articulated ? fore : grp;
+  tube(foreParent, [sub(elbow), sub(wrist)], [0.11 * (o.bulk ?? 1), 0.075 * (o.bulk ?? 1)], P, mat,
+    { bulge: 0.14, xOff: o.articulated ? elbow[0] : 0 });
   [-1, 0, 1].forEach((i) => {
     const base = [wrist[0], wrist[1], wrist[2] + i * 0.07];
     const tip = [wrist[0] + L * 0.24, wrist[1] - L * 0.1, wrist[2] + i * 0.13];
-    tube(grp, [base, tip], [0.045, 0.032], P, mat, { radial: 9, bulge: 0.08 });
-    const cl = (o.claw ?? 0.16) * (i === -side && o.thumb ? 1.9 : 1);
-    spike(grp, tip, [tip[0] + cl * 0.75, tip[1] - cl * 0.55, tip[2]], 0.032, MAT.claw, { bend: [cl * 0.2, cl * 0.22, 0] });
+    tube(foreParent, [sub(base), sub(tip)], [0.045, 0.032], P, mat, { radial: 9, bulge: 0.08, xOff: o.articulated ? elbow[0] : 0 });
+    const cl = (o.claw ?? 0.16) * (i === -side && o.thumb ? 1.9 : 1), st = sub(tip);
+    spike(foreParent, st, [st[0] + cl * 0.75, st[1] - cl * 0.55, st[2]], 0.032, MAT.claw, { bend: [cl * 0.2, cl * 0.22, 0] });
   });
-  grp.userData.elbow = elbow; grp.userData.wrist = wrist;
+  grp.userData.elbow = elbow; grp.userData.wrist = wrist; grp.userData.fore = fore;
+  grp.userData.foreRest = Math.atan2(wrist[1] - elbow[1], wrist[0] - elbow[0]);
   return grp;
 }
 // Hanging throat skin on a spring pivot.
@@ -486,11 +523,15 @@ function headTheropod(P, mat, o = {}) {
 // Torso masses shared by bipeds: pelvis, breathing ribcage, belly, shoulder hump.
 function torsoBiped(g, P, mat, o = {}) {
   const bulk = o.bulk ?? 1, y = o.y ?? 2.05;
-  ell(g, [-0.35, y, 0], [0.95 * bulk, 0.72 * bulk, 0.56 * bulk], P, mat, { rot: [0, 0, o.tilt ?? 0.05] });
-  const rib = ell(g, [0.62, y + 0.12, 0], [0.92 * bulk, 0.8 * bulk, 0.6 * bulk], P, mat, { rot: [0, 0, o.tilt ?? 0.05] });
-  ell(g, [0.15, y - 0.42, 0], [1.1 * bulk, 0.55 * bulk, 0.52 * bulk], P, mat);
-  ell(g, [0.95, y + 0.42, 0], [0.55 * bulk, 0.42 * bulk, 0.48 * bulk], P, mat); // trapezius / shoulder hump
-  ell(g, [-0.75, y + 0.28, 0], [0.6 * bulk, 0.45 * bulk, 0.46 * bulk], P, mat); // hip / tail base muscle
+  // Optional pelvis/chest pivots (raptor) so hips and shoulders can
+  // counter-rotate; masses are offset into their pivot, rest pose identical.
+  const pel = o.pelvis || g, che = o.chest || g;
+  const off = (grp, p) => grp === g ? p : [p[0] - grp.position.x, p[1] - grp.position.y, (p[2] || 0) - grp.position.z];
+  ell(pel, off(pel, [-0.35, y, 0]), [0.95 * bulk, 0.72 * bulk, 0.56 * bulk], P, mat, { rot: [0, 0, o.tilt ?? 0.05] });
+  const rib = ell(che, off(che, [0.62, y + 0.12, 0]), [0.92 * bulk, 0.8 * bulk, 0.6 * bulk], P, mat, { rot: [0, 0, o.tilt ?? 0.05] });
+  ell(pel, off(pel, [0.15, y - 0.42, 0]), [1.1 * bulk, 0.55 * bulk, 0.52 * bulk], P, mat);
+  ell(che, off(che, [0.95, y + 0.42, 0]), [0.55 * bulk, 0.42 * bulk, 0.48 * bulk], P, mat); // trapezius / shoulder hump
+  ell(pel, off(pel, [-0.75, y + 0.28, 0]), [0.6 * bulk, 0.45 * bulk, 0.46 * bulk], P, mat); // hip / tail base muscle
   return rib;
 }
 const anim = (o) => Object.assign({ lids: [], tail: [], neck: [], feathers: [], legs: [], phase: rnd() * 9 }, o);
@@ -501,22 +542,31 @@ function buildVelociraptor() {
   const P = pal(0x8a5a34, 0xa8763f, 0xe3d0a8, 0x5e3d20, 3.2);
   const mat = skinMat(TEX.fine, 0xff8a3d, { sheen: 0.7, sssStr: 0.7 });
   const fmat = featherMat(0xc79a66), fmat2 = featherMat(0x96683c);
-  const rib = torsoBiped(g, P, mat, { bulk: 0.72, y: 1.78, tilt: 0.1 });
-  tube(g, [[0.95, 2.0, 0], [1.45, 2.35, 0], [1.78, 2.62, 0]], [0.3, 0.22, 0.17], P, mat, { bulge: 0.08, wrinkle: 7 });
+  // Pelvis + chest pivots: hips and shoulders counter-rotate against each
+  // other in the gait, and the kinetic chain waves pelvis -> chest -> head.
+  const pelvis = new THREE.Group(); pelvis.position.set(-0.18, 1.72, 0); g.add(pelvis);
+  const chest = new THREE.Group(); chest.position.set(0.62, 1.9, 0); g.add(chest);
+  const offC = (p) => [p[0] - chest.position.x, p[1] - chest.position.y, (p[2] || 0) - chest.position.z];
+  const offP = (p) => [p[0] - pelvis.position.x, p[1] - pelvis.position.y, (p[2] || 0) - pelvis.position.z];
+  const rib = torsoBiped(g, P, mat, { bulk: 0.72, y: 1.78, tilt: 0.1, pelvis, chest });
+  tube(chest, [[0.95, 2.0, 0], [1.45, 2.35, 0], [1.78, 2.62, 0]].map(offC), [0.3, 0.22, 0.17], P, mat, { bulge: 0.08, wrinkle: 7, xOff: chest.position.x });
   const { head, jaw, lids } = headTheropod(P, mat, { len: 0.85, h: 0.3, w: 0.2, teeth: 10, tooth: 0.09, slit: true, eyeR: 0.085 });
-  head.position.set(1.82, 2.68, 0); head.rotation.z = -0.08; g.add(head);
+  head.position.set(...offC([1.82, 2.68, 0])); head.rotation.z = -0.08; chest.add(head);
   const feathers = [];
   // crest + cheek feathers
   for (let i = 0; i < 7; i++)
     feather(head, [0.05 - i * 0.05, 0.24 - Math.abs(i - 3) * 0.015, (i - 3) * 0.035], 0.42, 0.13, fmat2, [0.5, (i - 3) * 0.16, 1.15], feathers);
-  // downy back/neck cards
+  // downy back/neck cards (front half rides the chest, rear half the pelvis)
   for (let i = 0; i < 16; i++) {
     const t = i / 15, x = lerp(1.55, -0.95, t), y = 2.42 - t * 0.32 + Math.sin(t * 3) * 0.06;
-    for (const s of [-1, 0, 1])
-      feather(g, [x, y, s * 0.2], 0.62 - t * 0.12, 0.2, i % 2 ? fmat : fmat2, [s * 0.8, s * 0.25, 1.18], feathers);
+    for (const s of [-1, 0, 1]) {
+      const front = x > 0.15;
+      feather(front ? chest : pelvis, front ? offC([x, y, s * 0.2]) : offP([x, y, s * 0.2]),
+        0.62 - t * 0.12, 0.2, i % 2 ? fmat : fmat2, [s * 0.8, s * 0.25, 1.18], feathers);
+    }
   }
-  const tailPts = [[-0.95, 1.95, 0], [-2.1, 2.02, 0], [-3.25, 2.12, 0], [-4.25, 2.28, 0]];
-  const tail = chain(g, tailPts, [0.34, 0.2, 0.11, 0.035], P, mat, { bulge: 0.04 });
+  const tailPts = [[-0.95, 1.95, 0], [-2.1, 2.02, 0], [-3.25, 2.12, 0], [-4.25, 2.28, 0]].map(offP);
+  const tail = chain(pelvis, tailPts, [0.34, 0.2, 0.11, 0.035], P, mat, { bulge: 0.04 });
   // tail fan on the last segment
   const fan = new THREE.Group(); fan.position.set(-1.0, 0.16, 0); tail[2].add(fan);
   for (let i = 0; i < 9; i++) {
@@ -525,19 +575,25 @@ function buildVelociraptor() {
   }
   const legs = [], arms = [];
   for (const s of [-1, 1]) {
-    legs.push(legBiped(g, [-0.18, 1.72, s * 0.3], P, mat, { len: 1.72, thigh: 0.27, toe: 0.4, claw: 0.13, sickle: true }));
-    const arm = armTheropod(g, [0.88, 1.86, s * 0.38], P, mat, { len: 0.95, bulk: 0.75, claw: 0.13 });
+    legs.push(legBiped(pelvis, offP([-0.18, 1.72, s * 0.3]), P, mat,
+      { len: 1.72, thigh: 0.27, toe: 0.4, claw: 0.13, sickle: true, articulated: true }));
+    const arm = armTheropod(chest, offC([0.88, 1.86, s * 0.38]), P, mat,
+      { len: 0.95, bulk: 0.75, claw: 0.13, articulated: true });
     arms.push(arm);
-    // primary flight feathers along forearm + hand, coverts along upper arm
+    // primary flight feathers ride the forearm pivot so they follow its lag/reach
+    const elb = arm.userData.elbow;
     for (let i = 0; i < 8; i++) {
       const t = i / 7;
-      feather(arm, [lerp(0.2, 0.8, t), lerp(-0.42, -0.8, t), s * (0.16 + t * 0.08)],
+      feather(arm.userData.fore, [lerp(0.2, 0.8, t) - elb[0], lerp(-0.42, -0.8, t) - elb[1], s * (0.16 + t * 0.08) - elb[2]],
         1.25 - t * 0.35, 0.24, i % 2 ? fmat : fmat2, [s * 0.55, s * -0.2, 2.45 - t * 0.55], feathers);
     }
     for (let i = 0; i < 5; i++)
       feather(arm, [0.02 + i * 0.05, -0.12 - i * 0.1, s * 0.1], 0.5, 0.16, fmat, [s * 0.5, 0, 2.3], feathers);
   }
-  return anim({ g, rib, head, jaw, lids, tail, feathers, legs, arms, dewlap: dewlap(g, [1.35, 2.12, 0], 0.2, 0.34, P, mat) });
+  return anim({
+    g, rib, head, jaw, lids, tail, feathers, legs, arms, pelvis, chest, isRaptor: true,
+    dewlap: dewlap(chest, offC([1.35, 2.12, 0]), 0.2, 0.34, P, mat),
+  });
 }
 
 function buildAllosaurus() {
@@ -1003,6 +1059,290 @@ const animals = ROSTER.map(([name, cat, size, build, pos, rotY, fact]) => {
   return a;
 });
 
+// ---------- Raptor locomotion: gait, foot locking, pounce ----------
+// The other seven keep idle life (below); the raptor patrols a short ellipse
+// around its home spot so the gait is visible inside the showcase framing.
+const angLerp = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
+// Same height field the ground mesh is built from, so feet/body can align to
+// the surface normal. The showcase clearing is flat, so there the normal is
+// straight up and feet simply stay flat to the ground plane.
+function groundH(x, z) {
+  const d = Math.hypot(x, z + 4);
+  return (fbm(x * 0.03, 0, z * 0.03) - 0.5) * 7 * sstep(52, 120, d) - sstep(95, 150, d) * 2;
+}
+const raptor = animals.find(a => a.isRaptor);
+Object.assign(raptor, {
+  state: params.has('patrol0') ? 'idle' : 'walk', stateT: 0, patrolOn: !params.has('patrol0'),
+  speed: 0.55, prevSpeed: 0.55, speedMul: 1, accel: 0, heading: 0, prevHeading: 0, yawRate: 0,
+  gait: 0.15, gaitTotal: 0.15, duty: 0.62, stride: 0.95, chainSpeedF: 0,
+  patrol: { cx: -7, cz: 11.8, rx: 3.4, rz: 1.7, u: 0 },
+  pose: { crouch: 0, crouchV: 0, pitch: 0, pitchV: 0, reach: 0, reachV: 0, tuck: 0, tuckV: 0 },
+  armState: [{ swing: 0, v: 0, elbow: 0, ev: 0 }, { swing: 0, v: 0, elbow: 0, ev: 0 }],
+  inertPos: new THREE.Vector3(), inertYaw: 0, pounce: null,
+  anchor: raptor.g.position.clone(),
+});
+raptor.g.rotation.order = 'YZX'; // yaw, then pitch (z, forward is +x), then roll (x)
+raptor.g.rotation.y = 0;         // patrol starts at its home spot, heading +x
+raptor.g.updateMatrixWorld(true);
+raptor.feet = raptor.legs.map((leg, i) => {
+  const target = leg.localToWorld(new THREE.Vector3(0.27, -1.72, 0));
+  target.y = groundH(target.x, target.z);
+  return {
+    leg, side: i ? 1 : -1, offset: i * 0.5, mode: 'stance', pitch: 0, lift: 0.12,
+    target, from: target.clone(), to: target.clone(), swingT: 0, swingDur: 0.35, lastCycle: -1,
+  };
+});
+// Landing-target ring: makes the motion-warped pounce destination visible.
+const pounceRing = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.54, 36),
+  new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+pounceRing.rotation.x = -Math.PI / 2; pounceRing.visible = false; scene.add(pounceRing);
+
+const patrolPos = (u, out) => out.set(raptor.patrol.cx + raptor.patrol.rx * Math.sin(u), 0,
+  raptor.patrol.cz + raptor.patrol.rz * Math.cos(u));
+const patrolDeriv = (u, out) => out.set(raptor.patrol.rx * Math.cos(u), 0, -raptor.patrol.rz * Math.sin(u));
+// Spring pose channel: every state change blends through these (plus decaying
+// inertial offsets), so idle/walk/anticipate/pounce/land never pop.
+function chan(a, key, target, k, damp, dt) {
+  const vk = key + 'V';
+  a.pose[vk] += ((target - a.pose[key]) * k - a.pose[vk] * damp) * dt;
+  a.pose[key] += a.pose[vk] * dt;
+  return a.pose[key];
+}
+function startSwing(foot, to, dur, lift) {
+  foot.mode = 'swing'; foot.from.copy(foot.target); foot.to.copy(to);
+  foot.swingT = 0; foot.swingDur = Math.max(0.12, dur); foot.lift = lift;
+}
+function triggerPounce() {
+  const a = raptor;
+  if (a.state === 'anticipate' || a.state === 'pounce' || a.state === 'land') return false;
+  const start = a.g.position.clone(); start.y = groundH(start.x, start.z);
+  let target, targetU = null;
+  if (a.patrolOn) {
+    // Motion warping: pick a landing point on the patrol path ahead, then warp
+    // the whole trajectory (distance, duration, height) to land exactly on it.
+    const d = patrolDeriv(a.patrol.u, new THREE.Vector3()).length();
+    targetU = a.patrol.u + 3.1 / d;
+    target = patrolPos(targetU, new THREE.Vector3());
+  } else {
+    target = start.clone().add(new THREE.Vector3(Math.cos(a.heading) * 3.1, 0, -Math.sin(a.heading) * 3.1));
+  }
+  target.y = groundH(target.x, target.z);
+  const f = target.clone().sub(start).setY(0).normalize();
+  const sideV = new THREE.Vector3(-f.z, 0, f.x);
+  const landFeet = a.feet.map((foot, i) => {
+    const p = target.clone().addScaledVector(f, i ? -0.14 : 0.2).addScaledVector(sideV, foot.side * 0.2);
+    p.y = groundH(p.x, p.z); return p;
+  });
+  a.pounce = { start, target, targetU, dist: start.distanceTo(target), landFeet, dur: 0.7, height: 1 };
+  a.state = 'anticipate'; a.stateT = 0; // anticipation: crouch/load before launch
+  pounceRing.position.set(target.x, target.y + 0.04, target.z);
+  pounceRing.visible = true;
+  return true;
+}
+function updateRaptor(dt, t) {
+  const a = raptor, P = a.patrol;
+  a.stateT += dt;
+  let crouchT = 0, pitchT = 0, reachT = 0, tuckT = 0, flightY = 0;
+  const pos = a.g.position;
+  if (a.state === 'walk') {
+    // Stride warping: stride length and duty factor scale with speed, and
+    // frequency = speed / stride, so planted feet never skate at any speed.
+    a.speed += (1.02 * a.speedMul - a.speed) * (1 - Math.exp(-dt * 1.5));
+    a.stride = clamp(0.52 + 0.48 * a.speed, 0.52, 1.3);
+    a.duty = clamp(0.7 - 0.1 * a.speed, 0.5, 0.68); // stance fraction of the cycle
+    const freq = a.speed / a.stride;
+    const deriv = patrolDeriv(P.u, new THREE.Vector3());
+    P.u += a.speed * dt / Math.max(0.4, deriv.length());
+    patrolPos(P.u, pos);
+    a.inertPos.multiplyScalar(Math.exp(-dt * 1.7)); // inertialization offset decays
+    pos.add(a.inertPos);
+    a.heading = Math.atan2(-deriv.z, deriv.x) + a.inertYaw;
+    a.inertYaw *= Math.exp(-dt * 2.2);
+    a.gaitTotal += freq * dt; a.gait = a.gaitTotal % 1;
+    // Foot locking: a stance foot's world target is fixed; swing feet are
+    // placed ahead by half the stance travel so they pass under the hip.
+    const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
+    const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+    for (const foot of a.feet) {
+      const total = a.gaitTotal + foot.offset, cycle = Math.floor(total), frac = total - cycle;
+      if (foot.mode === 'stance' && frac >= a.duty && foot.lastCycle !== cycle) {
+        foot.lastCycle = cycle;
+        const swingDur = (1 - a.duty) / Math.max(0.2, freq);
+        const hip = pos.clone().addScaledVector(fwd, -0.18 * a.size)
+          .addScaledVector(sideV, foot.side * 0.3 * a.size);
+        const to = hip.addScaledVector(fwd, a.speed * swingDur + a.duty * a.stride / 2)
+          .addScaledVector(sideV, foot.side * 0.03);
+        to.y = groundH(to.x, to.z);
+        startSwing(foot, to, swingDur, 0.1 + 0.09 * clamp(a.speed, 0, 1.4));
+      }
+    }
+  } else if (a.state === 'idle') {
+    a.speed *= Math.exp(-dt * 2.4);
+    pos.x = a.anchor.x; pos.z = a.anchor.z;
+    // Adjustment steps: settle each foot under its hip, one at a time, locked between.
+    const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
+    const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+    const other = a.feet.find(f => f.mode === 'swing');
+    if (!other) for (const foot of a.feet) {
+      const neutral = pos.clone().addScaledVector(fwd, 0.05)
+        .addScaledVector(sideV, foot.side * 0.3 * a.size);
+      neutral.y = groundH(neutral.x, neutral.z);
+      if (foot.target.distanceTo(neutral) > 0.24) { startSwing(foot, neutral, 0.38, 0.07); break; }
+    }
+  } else if (a.state === 'anticipate') {
+    a.speed *= Math.exp(-dt * 5);
+    crouchT = 1; pitchT = -0.05; reachT = -0.45; // load: hips drop, arms swing back
+    const p = a.pounce, want = Math.atan2(-(p.target.z - p.start.z), p.target.x - p.start.x);
+    a.heading = angLerp(a.heading, want, 1 - Math.exp(-dt * 6));
+    pos.x = p.start.x; pos.z = p.start.z;
+    if (a.stateT >= 0.5) {
+      a.state = 'pounce'; a.stateT = 0;
+      p.dur = clamp(p.dist / 4.6, 0.55, 0.85);       // warped to the target distance
+      p.height = 0.5 + p.dist * 0.17;
+      a.pose.crouchV -= 5.5;                          // spring release out of the crouch
+      a.feet.forEach(f => { f.mode = 'air'; });
+    }
+  } else if (a.state === 'pounce') {
+    const p = a.pounce, s = clamp(a.stateT / p.dur, 0, 1);
+    // Hang time: warp phase so it moves slower near the apex, faster at the ends.
+    const u = s + 0.34 * Math.sin(2 * Math.PI * s) / (2 * Math.PI);
+    pos.lerpVectors(p.start, p.target, u);
+    flightY = 4 * p.height * u * (1 - u);
+    pitchT = Math.atan(4 * p.height * (1 - 2 * u) / Math.max(0.5, p.dist)) * 0.62;
+    tuckT = s < 0.55 ? 1 : 0; reachT = 1;             // legs tuck, claws reach for the target
+    a.speed = p.dist / p.dur;
+    const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
+    const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+    a.feet.forEach((foot, i) => {
+      const want = s < 0.6
+        ? pos.clone().addScaledVector(fwd, -0.3).addScaledVector(sideV, foot.side * 0.2).setY(flightY + 0.32)
+        : p.landFeet[i].clone();
+      foot.target.lerp(want, 1 - Math.exp(-dt * 11));
+      foot.pitch = -0.35 * Math.sin(Math.PI * s);
+    });
+    if (s >= 1) {
+      a.state = 'land'; a.stateT = 0;                 // landing recovery (below)
+      pos.copy(p.target);
+      if (a.patrolOn && p.targetU !== null) P.u = p.targetU;
+      a.anchor.copy(p.target);
+      a.feet.forEach((f, i) => { f.mode = 'stance'; f.target.copy(p.landFeet[i]); f.pitch = 0; });
+      a.pose.crouchV += 7.5; a.pose.pitchV -= 2.2;    // compress on touchdown
+      a.speed = 0.15; pounceRing.visible = false;
+    }
+  } else if (a.state === 'land') {
+    pos.x = a.anchor.x; pos.z = a.anchor.z;
+    crouchT = a.stateT < 0.3 ? 0.85 : 0;              // compress, then settle back up
+    pitchT = a.stateT < 0.3 ? -0.06 : 0; reachT = a.stateT < 0.3 ? 0.35 : 0;
+    if (a.stateT >= 0.7) {
+      a.state = a.patrolOn ? 'walk' : 'idle'; a.stateT = 0;
+      if (a.state === 'walk') { // inertialize heading from pounce chord to path tangent
+        const deriv = patrolDeriv(P.u, new THREE.Vector3());
+        a.inertYaw = Math.atan2(Math.sin(a.heading - Math.atan2(-deriv.z, deriv.x)),
+          Math.cos(a.heading - Math.atan2(-deriv.z, deriv.x)));
+      }
+      a.gaitTotal = Math.floor(a.gaitTotal) + a.duty - 0.03; // recovery step first
+      a.feet.forEach(f => { f.lastCycle = -1; });
+    }
+  }
+  // Swing feet arc to their locked targets; stance feet stay world-fixed.
+  for (const foot of a.feet) {
+    if (foot.mode !== 'swing') { if (foot.mode === 'stance') foot.pitch *= Math.exp(-dt * 10); continue; }
+    foot.swingT += dt / foot.swingDur;
+    const s = clamp(foot.swingT, 0, 1), e = s * s * s * (10 - 15 * s + 6 * s * s);
+    foot.target.lerpVectors(foot.from, foot.to, e);
+    foot.target.y = lerp(foot.from.y, foot.to.y, e) + Math.sin(Math.PI * s) * foot.lift;
+    foot.pitch = -0.5 * Math.sin(Math.PI * s) * (s < 0.5 ? 1 : 0.35); // toe-off, then flatten
+    if (s >= 1) { foot.mode = 'stance'; foot.target.copy(foot.to); foot.pitch = 0; }
+  }
+  if (pounceRing.visible) {
+    const pulse = 1 + Math.sin(t * 9) * 0.14;
+    pounceRing.scale.set(pulse, pulse, 1);
+  }
+  // Pose channels (spring-blended = inertialized transitions)
+  chan(a, 'crouch', crouchT, 95, 13, dt);
+  chan(a, 'pitch', pitchT, 75, 11, dt);
+  chan(a, 'reach', reachT, 95, 12, dt);
+  chan(a, 'tuck', tuckT, 85, 12, dt);
+  const speedF = a.chainSpeedF = clamp(a.speed / 1.05, 0, 1.45) * (a.state === 'walk' ? 1 : 0.25);
+  a.accel = lerp(a.accel, clamp((a.speed - a.prevSpeed) / Math.max(dt, 0.001), -4, 4), 1 - Math.exp(-dt * 5));
+  a.prevSpeed = a.speed;
+  a.yawRate = lerp(a.yawRate, clamp((a.heading - a.prevHeading) / Math.max(dt, 0.001), -3, 3), 1 - Math.exp(-dt * 5));
+  a.prevHeading = a.heading;
+  // Additive lean, layered on the base pose: pitch into acceleration,
+  // roll into the turn (centripetal), plus surface-normal alignment.
+  const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
+  const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+  const slopeF = (groundH(pos.x + fwd.x * 0.8, pos.z + fwd.z * 0.8) - groundH(pos.x - fwd.x * 0.8, pos.z - fwd.z * 0.8)) / 1.6;
+  const slopeS = (groundH(pos.x + sideV.x * 0.8, pos.z + sideV.z * 0.8) - groundH(pos.x - sideV.x * 0.8, pos.z - sideV.z * 0.8)) / 1.6;
+  const alignPitch = Math.atan(slopeF) * 0.7, alignRoll = -Math.atan(slopeS) * 0.7;
+  const leanPitch = clamp(-a.accel * 0.055, -0.09, 0.09);
+  const leanRoll = clamp(-a.yawRate * a.speed * 0.05, -0.12, 0.12);
+  const wave = Math.sin(2 * Math.PI * a.gait);
+  const waveLag = (lag) => Math.sin(2 * Math.PI * (a.gait - lag));
+  const bob = Math.sin(4 * Math.PI * a.gait + 0.6) * (0.012 + 0.02 * speedF)
+    + Math.sin(t * 1.05 + a.phase) * 0.008;
+  pos.y = groundH(pos.x, pos.z) + flightY + bob - a.pose.crouch * 0.16;
+  a.g.rotation.y = a.heading;
+  a.g.rotation.z = a.pose.pitch + leanPitch + alignPitch + waveLag(0.05) * 0.018 * speedF;
+  a.g.rotation.x = wave * 0.032 * speedF + leanRoll + alignRoll
+    + Math.sin(t * 0.42 + a.phase) * 0.006;
+  // Counter-rotation + kinetic chain: pelvis yaw leads, chest yaws opposite
+  // with a phase lag, head counters further along the chain.
+  const idleSway = Math.sin(t * 0.5 + a.phase) * 0.02;
+  a.pelvis.rotation.y = wave * 0.085 * speedF + idleSway;
+  a.chest.rotation.y = -waveLag(0.07) * 0.105 * speedF - idleSway * 1.3;
+  a.pelvis.rotation.z = a.pose.crouch * 0.1 + waveLag(0) * 0.02 * speedF;
+  a.chest.rotation.z = -a.pose.crouch * 0.07 + waveLag(0.08) * 0.025 * speedF - a.pose.reach * 0.05;
+  a.pelvis.rotation.x = wave * 0.03 * speedF;
+  a.chest.rotation.x = -waveLag(0.07) * 0.035 * speedF;
+  const hb = a.head.userData.baseRot;
+  const headLock = (a.state === 'anticipate' || a.state === 'pounce') ? 0.85 : 0;
+  a.head.rotation.y = hb.y + (-waveLag(0.16) * 0.14 * speedF
+    + Math.sin(t * 0.34 + a.phase) * 0.2 + Math.sin(t * 0.11 + a.phase * 2.7) * 0.13) * (1 - headLock);
+  a.head.rotation.z = hb.z + a.pose.pitch * 0.35 - a.pose.crouch * 0.06 + waveLag(0.16) * 0.03 * speedF;
+  a.g.updateMatrixWorld(true);
+  // Arms: overlapping action — shoulder swing lags the opposite leg, elbow
+  // follows through on its own spring; in a pounce the forearm aims its claws
+  // at the landing target (claw IK, blended by the reach channel).
+  a.arms.forEach((arm, i) => {
+    const st = a.armState[i], side = i ? 1 : -1;
+    const swingT = waveLag(0.22 + i * 0.5) * 0.24 * speedF + a.pose.reach * 0.55 + a.pose.crouch * 0.15;
+    st.v += ((swingT - st.swing) * 55 - st.v * 7) * dt; st.swing += st.v * dt;
+    arm.rotation.z = st.swing;
+    arm.rotation.x = side * (0.05 * speedF + Math.max(0, a.pose.reach) * 0.18);
+    const elbowT = 0.16 + 0.28 * Math.max(0, waveLag(0.32 + i * 0.5)) * speedF - a.pose.reach * 0.3;
+    st.ev += ((elbowT - st.elbow) * 48 - st.ev * 6.5) * dt; st.elbow += st.ev * dt;
+    const fore = arm.userData.fore;
+    fore.rotation.z = st.elbow;
+    if (a.pose.reach > 0.03 && a.pounce) {
+      const tl = a.chest.worldToLocal(a.pounce.target.clone().add(new THREE.Vector3(0, 0.4, 0)));
+      const dir = Math.atan2(tl.y - arm.position.y, tl.x - arm.position.x);
+      const want = clamp(dir - arm.rotation.z - arm.userData.foreRest, -1.25, 1.25);
+      fore.rotation.z = lerp(fore.rotation.z, want, clamp(a.pose.reach, 0, 1) * 0.85);
+    }
+  });
+  // Two-bone IK: solve hip/knee so the ankle reaches the locked foot target;
+  // the foot itself stays flat to the ground plane / surface normal.
+  a.g.updateMatrixWorld(true);
+  for (const foot of a.feet) {
+    const ankleWorld = foot.target.clone().addScaledVector(fwd, -0.19).add(new THREE.Vector3(0, 0.21, 0));
+    const local = a.pelvis.worldToLocal(ankleWorld);
+    const leg = foot.leg, J = leg.userData.joints;
+    let dx = local.x - leg.position.x, dy = local.y - leg.position.y;
+    let dist = clamp(Math.hypot(dx, dy), Math.abs(J.l1 - J.l2) + 0.05, J.l1 + J.l2 - 0.015);
+    const baseAng = Math.atan2(dy, dx);
+    const a1 = baseAng + Math.acos(clamp((J.l1 * J.l1 + dist * dist - J.l2 * J.l2) / (2 * J.l1 * dist), -1, 1));
+    const kx = leg.position.x + Math.cos(a1) * J.l1, ky = leg.position.y + Math.sin(a1) * J.l1;
+    const tx = leg.position.x + Math.cos(baseAng) * dist, ty = leg.position.y + Math.sin(baseAng) * dist;
+    const a2 = Math.atan2(ty - ky, tx - kx);
+    leg.rotation.z = a1 - J.a1Rest;
+    J.shin.rotation.z = (a2 - J.a2Rest) - leg.rotation.z;
+    J.foot.rotation.z = foot.pitch + alignPitch
+      - (a.g.rotation.z + a.pelvis.rotation.z + leg.rotation.z + J.shin.rotation.z);
+    J.foot.rotation.x = alignRoll - (a.g.rotation.x + a.pelvis.rotation.x);
+  }
+}
+
 // ---------- Orbit controls (drag / wheel / pinch / pan, damped) ----------
 const cam = {
   target: new THREE.Vector3(0, 3.5, -3), goalTarget: new THREE.Vector3(0, 3.5, -3),
@@ -1077,6 +1417,38 @@ function show(cat, instant = false) {
   const b = document.createElement('button');
   b.textContent = label; b.onclick = () => show(i - 1); btns.appendChild(b);
 });
+// Collapsible options (scene first on phone) + raptor demo controls.
+const hud = document.getElementById('hud'), hudToggle = document.getElementById('hudToggle');
+hudToggle.onclick = () => {
+  const collapsed = hud.classList.toggle('collapsed');
+  hudToggle.setAttribute('aria-expanded', String(!collapsed));
+};
+const patrolBtn = document.getElementById('patrolBtn');
+patrolBtn.textContent = `Raptor patrol: ${raptor.patrolOn ? 'on' : 'off'}`;
+patrolBtn.onclick = () => {
+  raptor.patrolOn = !raptor.patrolOn;
+  patrolBtn.textContent = `Raptor patrol: ${raptor.patrolOn ? 'on' : 'off'}`;
+  if (!raptor.patrolOn && raptor.state === 'walk') {
+    raptor.state = 'idle'; raptor.stateT = 0; raptor.anchor.copy(raptor.g.position);
+  } else if (raptor.patrolOn && raptor.state === 'idle') {
+    // Resume the ellipse from the nearest point; the offset inertializes away.
+    const P = raptor.patrol, pos = raptor.g.position;
+    P.u = Math.atan2((pos.x - P.cx) / P.rx, (pos.z - P.cz) / P.rz);
+    raptor.inertPos.copy(pos).sub(patrolPos(P.u, new THREE.Vector3())); raptor.inertPos.y = 0;
+    const deriv = patrolDeriv(P.u, new THREE.Vector3());
+    raptor.inertYaw = raptor.heading - Math.atan2(-deriv.z, deriv.x);
+    raptor.state = 'walk'; raptor.stateT = 0;
+  }
+};
+document.getElementById('pounceBtn').onclick = () => {
+  if (!triggerPounce()) return;
+  tip.textContent = 'Velociraptor — anticipation, hang time, landing on the ring.';
+  const p = raptor.g.position, d = 7 + raptor.size * 10.5;
+  flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * raptor.size, p.z]);
+};
+document.getElementById('gaitSpeed').oninput = (e) => { raptor.speedMul = parseFloat(e.target.value); };
+window.__pounce = triggerPounce;
+window.__raptor = raptor;
 const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
 function pick(e) {
   ptr.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
@@ -1114,15 +1486,19 @@ function animate() {
   if (!(params.has('still') && frameCount > 10)) requestAnimationFrame(animate);
   frameCount++;
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  if (raptor.g.visible) updateRaptor(dt, t);
   for (const a of animals) {
     if (!a.g.visible) continue;
     const ph = a.phase;
     const br = Math.sin(t * 1.05 + ph);
     const bs = a.rib.userData.baseScale;
     a.rib.scale.set(bs.x * (1 + br * 0.012), bs.y * (1 + br * 0.02), bs.z * (1 + br * 0.028)); // breathing ribcage
-    a.g.position.y = br * 0.014 * a.size;
-    a.g.rotation.z = Math.sin(t * 0.42 + ph) * 0.007;                                            // weight shift
-    if (a.head) {
+    if (!a.isRaptor) { // the raptor's body pose is owned by its locomotion controller
+      a.g.position.y = br * 0.014 * a.size;
+      a.g.rotation.z = Math.sin(t * 0.42 + ph) * 0.007;                                          // weight shift
+      a.g.rotation.x = Math.sin(t * 0.42 + ph - 0.55) * 0.006;                                   // lagged roll (overlap)
+    }
+    if (a.head && !a.isRaptor) {
       const hb = a.head.userData.baseRot;
       a.head.rotation.y = hb.y + Math.sin(t * 0.34 + ph) * 0.24 + Math.sin(t * 0.11 + ph * 2.7) * 0.16;
       a.head.rotation.z = hb.z + Math.sin(t * 0.5 + ph * 1.3) * 0.055 + br * 0.012;
@@ -1134,12 +1510,19 @@ function animate() {
     a.lids.forEach(lid => { lid.rotation.x = lid.userData.open + blink * 1.3; });
     a.tail.forEach((seg, i) => {
       const s = seg.userData.spring;
-      seg.rotation.y = spring(s, Math.sin(t * 1.12 - i * 0.85 + ph) * (0.05 + i * 0.035), 26, 4.6, dt);
+      // Kinetic chain + overlapping action: each tail segment lags the one
+      // before it; on the raptor the wave is driven by the gait phase and
+      // counters the pelvis, segment by segment.
+      let target = Math.sin(t * 1.12 - i * 0.85 + ph) * (0.05 + i * 0.035);
+      if (a.isRaptor) target += Math.sin(2 * Math.PI * (a.gait - 0.14 - i * 0.09)) * 0.11 * a.chainSpeedF;
+      seg.rotation.y = spring(s, target, 26, 4.6, dt);
     });
     a.tail.forEach((seg, i) => {
       const s = seg.userData.spring;
       if (s.az === undefined) { s.az = 0; s.vz = 0; }
-      const target = Math.sin(t * 0.88 - i * 0.7 + ph * 1.7) * 0.028;
+      let target = Math.sin(t * 0.88 - i * 0.7 + ph * 1.7) * 0.028;
+      if (a.isRaptor) target += -a.pose.crouch * 0.055 * (i + 1) / 3
+        + Math.sin(2 * Math.PI * (a.gait - 0.1 - i * 0.08)) * 0.03 * a.chainSpeedF;
       s.vz += ((target - s.az) * 22 - s.vz * 4.4) * dt; s.az += s.vz * dt;
       seg.rotation.z = s.az;
     });
@@ -1150,16 +1533,27 @@ function animate() {
     });
     if (a.dewlap) {
       const s = a.dewlap.userData.spring;
-      a.dewlap.rotation.z = spring(s, Math.sin(t * 1.25 + ph * 2.1) * 0.09 + br * 0.02, 30, 3.4, dt);
+      const lag = a.isRaptor ? -a.accel * 0.035 : 0; // throat skin trails acceleration
+      a.dewlap.rotation.z = spring(s, Math.sin(t * 1.25 + ph * 2.1) * 0.09 + br * 0.02 + lag, 30, 3.4, dt);
       a.dewlap.rotation.x = Math.sin(t * 0.95 + ph) * 0.05;
     }
     a.feathers.forEach((f, i) => {
       const b = f.userData.baseRot;
+      const lag = a.isRaptor ? Math.sin(2 * Math.PI * (a.gait - 0.3 - i * 0.012)) * 0.055 * a.chainSpeedF : 0;
       f.rotation.x = b.x + Math.sin(t * 2.5 + ph + i * 0.65) * 0.045;
-      f.rotation.z = b.z + Math.sin(t * 1.9 + ph * 2 + i * 0.4) * 0.032;
+      f.rotation.z = b.z + Math.sin(t * 1.9 + ph * 2 + i * 0.4) * 0.032 + lag;
     });
-    a.legs.forEach((leg, i) => { leg.rotation.z = Math.sin(t * 0.42 + ph + i * Math.PI) * 0.011; });
-    (a.arms || []).forEach((arm, i) => { arm.rotation.z = Math.sin(t * 0.85 + ph + i * 2.4) * 0.035; });
+    if (!a.isRaptor) {
+      // Idle weight-shift with real gait phase offsets: bipeds alternate,
+      // quadrupeds use a lateral-sequence walk pattern (LH, LF, RH, RF).
+      const offs = (a.arms && a.arms.length) ? [0, 0.5] : [0, 0.25, 0.5, 0.75];
+      a.legs.forEach((leg, i) => {
+        leg.rotation.z = Math.sin(t * 0.42 + ph + (offs[i] || 0) * Math.PI * 2) * 0.011;
+      });
+      (a.arms || []).forEach((arm, i) => {
+        arm.rotation.z = Math.sin(t * 0.85 + ph + i * Math.PI - 0.6) * 0.04; // counterphase + lag
+      });
+    }
   }
   // damped camera
   const k = 1 - Math.exp(-dt * 4.2);
