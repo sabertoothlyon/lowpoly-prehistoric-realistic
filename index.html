@@ -20,6 +20,9 @@ h1{font-size:16px;margin:0}
 button{background:#31483a;color:#fff;border:0;border-radius:6px;padding:6px 9px;margin:2px;cursor:pointer;font-size:13px}
 button.on{background:#b06a2c}
 #tip{bottom:14px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:13px}
+#scaryGrade{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;transition:opacity .6s;background:radial-gradient(ellipse at 50% 42%,transparent 42%,rgba(4,10,8,.55) 100%),linear-gradient(rgba(10,30,28,.18),rgba(20,8,4,.28))}
+#scaryGrade::after{content:"";position:absolute;inset:0;opacity:.07;mix-blend-mode:overlay;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E")}
+body.scary #scaryGrade{opacity:1}
 #load{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#22302a;z-index:3;font-size:15px}
 @media(max-width:640px){#hud{max-width:78vw}#tip{font-size:12px;max-width:92vw;white-space:normal;text-align:center}}
 </style>
@@ -30,9 +33,10 @@ button.on{background:#b06a2c}
 <div id="hudBody">
 <p>Eight animals rebuilt with anatomical forms, procedural scale skin and feathers. All eight patrol with foot-locked gaits — click one, then try its action. Drag to orbit, scroll to zoom.</p>
 <div id="btns"></div>
-<div id="raptorCtl"><button id="patrolBtn">Patrol all: on</button><button id="pounceBtn">Velociraptor: Pounce!</button><label>Gait speed <input id="gaitSpeed" type="range" min="0.4" max="1.9" step="0.05" value="1"></label></div>
+<div id="raptorCtl"><button id="patrolBtn">Patrol all: on</button><button id="pounceBtn">Velociraptor: Pounce!</button><button id="scaryBtn">Scary mode: off</button><label>Gait speed <input id="gaitSpeed" type="range" min="0.4" max="1.9" step="0.05" value="1"></label></div>
 </div></div>
 <script>if(innerWidth<=640){var h=document.getElementById('hud');h.classList.add('collapsed');document.getElementById('hudToggle').setAttribute('aria-expanded','false');}</script>
+<div id="scaryGrade"></div>
 <div id="tip">Hover to identify. Click an animal to zoom in.</div>
 <script type="module">
 // Three.js from CDN with fallbacks (app code first, library external).
@@ -954,19 +958,21 @@ document.body.appendChild(renderer.domElement);
 // Gradient sky dome with sun glow
 const sky = new THREE.Mesh(new THREE.SphereGeometry(320, 24, 16), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { uSun: { value: SUN_DIR } },
+  uniforms: { uSun: { value: SUN_DIR }, uScary: { value: 0 } },
   vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-  fragmentShader: `varying vec3 vDir; uniform vec3 uSun;
+  fragmentShader: `varying vec3 vDir; uniform vec3 uSun; uniform float uScary;
     void main(){
       float h = clamp(vDir.y, -0.08, 1.0);
       vec3 col = mix(vec3(0.85,0.89,0.85), vec3(0.42,0.64,0.78), pow(max(h,0.0), 0.62));
+      vec3 dusk = mix(vec3(0.32,0.22,0.16), vec3(0.05,0.13,0.17), pow(max(h,0.0), 0.5));
+      col = mix(col, dusk, uScary);
       float s = max(dot(normalize(vDir), uSun), 0.0);
-      col += vec3(1.0,0.82,0.55) * (pow(s, 220.0) * 1.4 + pow(s, 9.0) * 0.22);
+      col += mix(vec3(1.0,0.82,0.55), vec3(1.0,0.42,0.18), uScary) * (pow(s, 220.0) * 1.4 + pow(s, 9.0) * 0.22) * (1.0 + uScary * 0.8);
       gl_FragColor = vec4(col, 1.0);
     }`,
 }));
 scene.add(sky);
-scene.add(new THREE.HemisphereLight(0xdcecf5, 0x55663f, 0.95));
+const hemi = new THREE.HemisphereLight(0xdcecf5, 0x55663f, 0.95); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff0d4, 2.6);
 sun.position.copy(SUN_DIR).multiplyScalar(85);
 sun.castShadow = true;
@@ -1577,6 +1583,101 @@ function show(cat, instant = false) {
   const b = document.createElement('button');
   b.textContent = label; b.onclick = () => show(i - 1); btns.appendChild(b);
 });
+
+// ---------- Scary mode (inferred technique set, reel DhhkzKUx4Bq) ----------
+// Eleven named techniques, inferred (caption names none): subsurface
+// scattering, ambient occlusion/contact shadows, normal/bump detail, rim
+// lighting, volumetric fog, god rays, depth of field, film grain/vignette,
+// specular wetness, ACES color grading, soft shadows. Default OFF so the
+// flat-clean daylight look is preserved; scary only re-lights the scene.
+let scary = params.has('scary');
+const scaryMats = [];
+{
+  const seen = new Set();
+  scene.traverse(o => {
+    const ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+    for (const m of ms) {
+      if (seen.has(m) || m === cloudMat) continue; seen.add(m);
+      scaryMats.push({ m, rough: m.roughness, ns: m.normalScale ? m.normalScale.x : null,
+        env: m.envMapIntensity, emis: m.emissive ? m.emissive.getHex() : null, ei: m.emissiveIntensity });
+    }
+  });
+}
+// Contact-shadow blobs under each animal (AO grounding), scary-only opacity.
+const blobTex = canvasTex(128, (ctx, S) => {
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  g.addColorStop(0, 'rgba(0,0,0,0.85)'); g.addColorStop(0.6, 'rgba(0,0,0,0.45)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, S, S);
+});
+blobTex.wrapS = blobTex.wrapT = THREE.ClampToEdgeWrapping;
+const contactBlobs = animals.map(a => {
+  const b = new THREE.Mesh(new THREE.PlaneGeometry(7.5 * a.size, 4.6 * a.size),
+    new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, opacity: 0, depthWrite: false }));
+  b.rotation.x = -Math.PI / 2; b.position.y = 0.04; b.renderOrder = 1; scene.add(b);
+  return { a, b };
+});
+// God-ray shafts: additive slanted quads through the canopy, scary-only.
+const rayMat = new THREE.MeshBasicMaterial({ map: blobTex, color: 0xff9a4d, transparent: true, opacity: 0,
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+for (let i = 0; i < 7; i++) {
+  const ray = new THREE.Mesh(new THREE.PlaneGeometry(2.2 + rnd() * 3.5, 46), rayMat);
+  ray.position.set(-34 + i * 11 + rnd() * 5, 17, -26 + rnd() * 16);
+  ray.rotation.z = 0.62; ray.rotation.y = rnd() * 0.7; ray.renderOrder = 2; scene.add(ray);
+}
+// Drifting mist cards (volumetric-fog approximation), scary-only.
+const mistMat = new THREE.MeshBasicMaterial({ map: blobTex, color: 0x5f7a6a, transparent: true,
+  opacity: 0, depthWrite: false, side: THREE.DoubleSide });
+const mists = [];
+for (let i = 0; i < 10; i++) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(26 + rnd() * 22, 5 + rnd() * 4), mistMat);
+  m.position.set(-45 + rnd() * 90, 1.6 + rnd() * 2.6, -34 + rnd() * 44);
+  m.userData.vx = 0.25 + rnd() * 0.5; m.renderOrder = 2; scene.add(m); mists.push(m);
+}
+const scaryBtn = document.getElementById('scaryBtn');
+function setScary(on) {
+  scary = !!on;
+  document.body.classList.toggle('scary', scary);
+  scaryBtn.textContent = `Scary mode: ${scary ? 'on' : 'off'}`;
+  scaryBtn.classList.toggle('on', scary);
+  // dusk jungle grade: low warm sun, teal ambient, dense fog, ACES exposure
+  sky.material.uniforms.uScary.value = scary ? 1 : 0;
+  scene.fog.color.set(scary ? 0x1c2b26 : 0xc4d8d2);
+  scene.fog.near = scary ? 34 : 95; scene.fog.far = scary ? 128 : 240;
+  renderer.toneMappingExposure = scary ? 1.0 : 1.12;
+  sun.color.set(scary ? 0xff7a33 : 0xfff0d4); sun.intensity = scary ? 2.3 : 2.6;
+  sun.position.copy(SUN_DIR).multiplyScalar(85);
+  if (scary) sun.position.set(72, 26, 30); // low raking backlight
+  sun.shadow.radius = scary ? 6 : 1; // softer shadow edges (PCFSoft)
+  hemi.color.set(scary ? 0x3d5a5e : 0xdcecf5);
+  hemi.groundColor.set(scary ? 0x1a2416 : 0x55663f);
+  hemi.intensity = scary ? 0.68 : 0.95;
+  rim.color.set(scary ? 0xffb37a : 0xbcd8ff); rim.intensity = scary ? 2.4 : 0.85;
+  cloudMat.opacity = scary ? 0.12 : 0.5;
+  // wet specular + stronger normal detail + SSS boost
+  for (const e of scaryMats) {
+    if (e.rough !== undefined) e.m.roughness = scary && e.m !== ground.material && e.m !== clearing.material ? Math.max(0.08, e.rough * 0.42) : e.rough;
+    if (e.ns !== null && e.m.normalScale) e.m.normalScale.setScalar(scary ? e.ns * 1.7 : e.ns);
+    if (e.env !== undefined) e.m.envMapIntensity = scary ? (e.env || 0.4) * 2.2 : e.env;
+  }
+  for (const sh of sssShaders) {
+    if (sh.uniforms.uSSSStr) {
+      if (sh.userData.baseSSS === undefined) sh.userData.baseSSS = sh.uniforms.uSSSStr.value;
+      sh.uniforms.uSSSStr.value = sh.userData.baseSSS * (scary ? 1.7 : 1);
+    }
+  }
+  // eye glint: glossy cornea + amber iris emissive catches the rim light
+  MAT.cornea.opacity = scary ? 0.34 : 0.16;
+  if (MAT.iris) { MAT.iris.emissive.set(scary ? 0x7a3c08 : 0x000000); MAT.iris.emissiveIntensity = scary ? 0.85 : 0; }
+  rayMat.opacity = scary ? 0.16 : 0;
+  mistMat.opacity = scary ? 0.045 : 0;
+  for (const { b } of contactBlobs) b.material.opacity = scary ? 0.55 : 0;
+  // longer lens feel: narrower FOV compresses the jungle behind them
+  camera.fov = scary ? 34 : 42; camera.updateProjectionMatrix();
+}
+scaryBtn.onclick = () => setScary(!scary);
+window.__scary = (on) => { setScary(on); return scary; };
+if (scary) setScary(true);
+
 // Collapsible options (scene first on phone) + raptor demo controls.
 const hud = document.getElementById('hud'), hudToggle = document.getElementById('hudToggle');
 hudToggle.onclick = () => {
@@ -1719,6 +1820,17 @@ function animate() {
     cam.target.y + cam.radius * Math.cos(cam.phi),
     cam.target.z + cam.radius * Math.sin(cam.phi) * Math.cos(cam.theta));
   camera.lookAt(cam.target);
+  if (scary) {
+    for (const { a, b } of contactBlobs) {
+      b.position.x = a.g.position.x; b.position.z = a.g.position.z;
+      b.rotation.z = -a.g.rotation.y; b.visible = a.g.visible;
+    }
+    for (const m of mists) {
+      m.position.x += m.userData.vx * dt;
+      if (m.position.x > 58) m.position.x = -58;
+      m.rotation.y = Math.atan2(camera.position.x - m.position.x, camera.position.z - m.position.z);
+    }
+  }
   renderer.render(scene, camera);
   if (firstFrame) {
     firstFrame = false;
