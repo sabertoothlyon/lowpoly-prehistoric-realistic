@@ -28,9 +28,9 @@ button.on{background:#b06a2c}
 <div id="load">Growing scales and feathers…</div>
 <div id="hud"><div id="hudHead"><button id="hudToggle" aria-label="Toggle options" aria-expanded="true">☰</button><h1>Prehistoric Showcase — Realistic</h1></div>
 <div id="hudBody">
-<p>Eight animals rebuilt with anatomical forms, procedural scale skin, feathers and idle life. The Velociraptor patrols with a foot-locked gait — try its pounce. Drag to orbit, scroll to zoom.</p>
+<p>Eight animals rebuilt with anatomical forms, procedural scale skin and feathers. All eight patrol with foot-locked gaits — click one, then try its action. Drag to orbit, scroll to zoom.</p>
 <div id="btns"></div>
-<div id="raptorCtl"><button id="patrolBtn">Raptor patrol: on</button><button id="pounceBtn">Raptor pounce!</button><label>Gait speed <input id="gaitSpeed" type="range" min="0.4" max="1.9" step="0.05" value="1"></label></div>
+<div id="raptorCtl"><button id="patrolBtn">Patrol all: on</button><button id="pounceBtn">Velociraptor: Pounce!</button><label>Gait speed <input id="gaitSpeed" type="range" min="0.4" max="1.9" step="0.05" value="1"></label></div>
 </div></div>
 <script>if(innerWidth<=640){var h=document.getElementById('hud');h.classList.add('collapsed');document.getElementById('hudToggle').setAttribute('aria-expanded','false');}</script>
 <div id="tip">Hover to identify. Click an animal to zoom in.</div>
@@ -449,21 +449,38 @@ function legBiped(g, hip, P, mat, o = {}) {
     else spike(footParent, st, [st[0] + (o.claw ?? 0.17), (o.articulated ? footY - ankle[1] : footY) - 0.015, st[2] * 1.12], tr * 0.15, MAT.claw, { bend: [0.03, 0.045, 0] });
   });
   if (o.articulated) grp.userData.joints = {
-    shin, foot, knee, ankle,
+    shin, foot, knee, ankle, bend: 1, footNeutral: [0.08 + (o.toe ?? 0.42) * 0.45, -L],
     l1: Math.hypot(knee[0], knee[1]), l2: Math.hypot(ankle[0] - knee[0], ankle[1] - knee[1]),
     a1Rest: Math.atan2(knee[1], knee[0]), a2Rest: Math.atan2(ankle[1] - knee[1], ankle[0] - knee[0]),
   };
   return grp;
 }
-// Quadruped column leg with toenails.
+// Quadruped column leg with toenails. Articulated: hind knee bends forward,
+// front elbow bends back, ankle/foot pivot keeps the foot flat to the surface
+// normal — two-bone IK foot locking, same solver as the bipeds.
 function legQuad(g, hip, P, mat, o = {}) {
   const grp = new THREE.Group(); grp.position.set(...hip); g.add(grp);
   const L = o.len ?? 1.5, r = o.r ?? 0.34, side = Math.sign(hip[2]) || 1;
-  ell(grp, [0, -L * 0.24, side * r * 0.18], [r * 1.35, L * 0.36, r * 1.05], P, mat, { rot: [0, 0, o.lean ?? 0.06] });
-  tube(grp, [[0.02, -L * 0.42, 0], [0, -L * 0.72, 0], [0.03, -L * 0.94, 0]], [r * 0.78, r * 0.62, r * 0.58], P, mat, { bulge: 0.1, wrinkle: o.wrinkle });
-  ell(grp, [0.06, -L + r * 0.44, 0], [r * 0.88, r * 0.52, r * 0.82], P, mat, { noise: 0.04 });
+  const bend = hip[0] > 0 ? -1 : 1; // front elbow back, hind knee forward
+  const knee = [bend * L * 0.16, -L * 0.42, 0], ankle = [0.03, -L * 0.88, 0];
+  ell(grp, [bend * L * 0.05, -L * 0.24, side * r * 0.18], [r * 1.35, L * 0.36, r * 1.05], P, mat, { rot: [0, 0, (o.lean ?? 0.06) * bend] });
+  const shin = new THREE.Group(), foot = new THREE.Group();
+  if (o.articulated) {
+    shin.position.set(...knee); grp.add(shin);
+    foot.position.set(ankle[0] - knee[0], ankle[1] - knee[1], 0); shin.add(foot);
+  }
+  const sub = (p, q) => o.articulated ? [p[0] - q[0], p[1] - q[1], (p[2] || 0) - (q[2] || 0)] : p;
+  const shinParent = o.articulated ? shin : grp, footParent = o.articulated ? foot : grp;
+  tube(shinParent, [sub(knee, knee), sub([bend * L * 0.07, -L * 0.66, 0], knee), sub(ankle, knee)],
+    [r * 0.78, r * 0.62, r * 0.58], P, mat, { bulge: 0.1, wrinkle: o.wrinkle, xOff: o.articulated ? knee[0] : 0 });
+  ell(footParent, sub([0.06, -L + r * 0.44, 0], ankle), [r * 0.88, r * 0.52, r * 0.82], P, mat, { noise: 0.04 });
   [-0.55, 0, 0.55].forEach((dz) =>
-    spike(grp, [r * 0.85, -L + r * 0.3, dz * r], [r * 1.35, -L + 0.02, dz * r * 1.15], r * 0.2, MAT.horn, { bend: [0.02, 0.03, 0] }));
+    spike(footParent, sub([r * 0.85, -L + r * 0.3, dz * r], ankle), sub([r * 1.35, -L + 0.02, dz * r * 1.15], ankle), r * 0.2, MAT.horn, { bend: [0.02, 0.03, 0] }));
+  if (o.articulated) grp.userData.joints = {
+    shin, foot, knee, ankle, bend, footNeutral: [0.08, -L],
+    l1: Math.hypot(knee[0], knee[1]), l2: Math.hypot(ankle[0] - knee[0], ankle[1] - knee[1]),
+    a1Rest: Math.atan2(knee[1], knee[0]), a2Rest: Math.atan2(ankle[1] - knee[1], ankle[0] - knee[0]),
+  };
   return grp;
 }
 // Theropod arm with three clawed fingers.
@@ -600,8 +617,12 @@ function buildAllosaurus() {
   const g = new THREE.Group();
   const P = pal(0x4c5e63, 0x64787a, 0xc9c4ae, 0x2f3f45, 2.4);
   const mat = skinMat(TEX.medium, 0xff7a33, { sssStr: 0.5 });
-  const rib = torsoBiped(g, P, mat, { bulk: 1.05, y: 2.05 });
-  tube(g, [[1.15, 2.32, 0], [1.7, 2.72, 0], [2.05, 2.92, 0]], [0.44, 0.34, 0.28], P, mat, { bulge: 0.1, wrinkle: 5 });
+  const pelvis = new THREE.Group(); pelvis.position.set(-0.18, 1.98, 0); g.add(pelvis);
+  const chest = new THREE.Group(); chest.position.set(0.7, 2.2, 0); g.add(chest);
+  const offC = (p) => [p[0] - chest.position.x, p[1] - chest.position.y, (p[2] || 0) - chest.position.z];
+  const offP = (p) => [p[0] - pelvis.position.x, p[1] - pelvis.position.y, (p[2] || 0) - pelvis.position.z];
+  const rib = torsoBiped(g, P, mat, { bulk: 1.05, y: 2.05, pelvis, chest });
+  tube(chest, [[1.15, 2.32, 0], [1.7, 2.72, 0], [2.05, 2.92, 0]].map(offC), [0.44, 0.34, 0.28], P, mat, { bulge: 0.1, wrinkle: 5, xOff: chest.position.x });
   const { head, jaw, lids } = headTheropod(P, mat, {
     len: 1.18, h: 0.46, w: 0.32, teeth: 10, tooth: 0.2,
     extra: (head) => { // lacrimal brow horns, slightly asymmetric
@@ -612,27 +633,32 @@ function buildAllosaurus() {
       }
     },
   });
-  head.position.set(2.08, 2.98, 0); head.rotation.z = -0.05; g.add(head);
+  head.position.set(...offC([2.08, 2.98, 0])); head.rotation.z = -0.05; chest.add(head);
   // low dorsal ridge of small spikes
   for (let i = 0; i < 9; i++) {
     const x = lerp(-1.6, 1.15, i / 8), y = 2.78 - Math.abs(x - 0.1) * 0.16;
-    spike(g, [x, y - 0.12, 0], [x - 0.09, y + 0.13, 0], 0.07, MAT.horn, { bend: [-0.03, 0.02, 0] });
+    const front = x > 0.15, off = front ? offC : offP;
+    spike(front ? chest : pelvis, off([x, y - 0.12, 0]), off([x - 0.09, y + 0.13, 0]), 0.07, MAT.horn, { bend: [-0.03, 0.02, 0] });
   }
-  const tail = chain(g, [[-0.95, 2.1, 0], [-2.2, 1.98, 0], [-3.5, 1.95, 0], [-4.7, 2.08, 0]],
+  const tail = chain(pelvis, [[-0.95, 2.1, 0], [-2.2, 1.98, 0], [-3.5, 1.95, 0], [-4.7, 2.08, 0]].map(offP),
     [0.5, 0.36, 0.2, 0.04], P, mat, { bulge: 0.07 });
   const legs = [], arms = [];
   for (const s of [-1, 1]) {
-    legs.push(legBiped(g, [-0.18, 1.98, s * 0.44], P, mat, { len: 1.98, thigh: 0.4, toe: 0.5, claw: 0.2 }));
-    arms.push(armTheropod(g, [1.02, 1.98, s * 0.52], P, mat, { len: 0.95, bulk: 1.15, claw: 0.2 }));
+    legs.push(legBiped(pelvis, offP([-0.18, 1.98, s * 0.44]), P, mat, { len: 1.98, thigh: 0.4, toe: 0.5, claw: 0.2, articulated: true }));
+    arms.push(armTheropod(chest, offC([1.02, 1.98, s * 0.52]), P, mat, { len: 0.95, bulk: 1.15, claw: 0.2, articulated: true }));
   }
-  return anim({ g, rib, head, jaw, lids, tail, legs, arms, dewlap: dewlap(g, [1.62, 2.42, 0], 0.3, 0.52, P, mat) });
+  return anim({ g, rib, head, jaw, lids, tail, legs, arms, pelvis, chest, dewlap: dewlap(chest, offC([1.62, 2.42, 0]), 0.3, 0.52, P, mat) });
 }
 
 function buildSpinosaurus() {
   const g = new THREE.Group();
   const P = pal(0x55604c, 0x71806a, 0xd6cba6, 0x3d4a3a, 2.0);
   const mat = skinMat(TEX.medium, 0xff8438, { wet: 0.3, sssStr: 0.6 });
-  const rib = torsoBiped(g, P, mat, { bulk: 1.02, y: 1.95, tilt: 0.13 });
+  const pelvis = new THREE.Group(); pelvis.position.set(-0.2, 1.88, 0); g.add(pelvis);
+  const chest = new THREE.Group(); chest.position.set(0.65, 2.05, 0); g.add(chest);
+  const offC = (p) => [p[0] - chest.position.x, p[1] - chest.position.y, (p[2] || 0) - chest.position.z];
+  const offP = (p) => [p[0] - pelvis.position.x, p[1] - pelvis.position.y, (p[2] || 0) - pelvis.position.z];
+  const rib = torsoBiped(g, P, mat, { bulk: 1.02, y: 1.95, tilt: 0.13, pelvis, chest });
   // sail: scalloped membrane with spine ribs showing through
   const sailP = pal(0xb8502a, 0xc96a34, 0xe0a45c);
   const sailMat = skinMat(TEX.fine, 0xff6a26, { double: true, sssStr: 1.1, wet: 0.2 });
@@ -641,12 +667,12 @@ function buildSpinosaurus() {
     const t = i / 10, x = lerp(-1.65, 1.05, t);
     top.push([x, 2.62 + Math.sin(Math.PI * Math.pow(t, 0.85)) * 1.72 + (i % 2 ? -0.05 : 0.03)]);
   }
-  plate(g, [[-1.75, 2.35], ...top, [1.2, 2.4], [0.4, 2.3], [-0.8, 2.32]], 0.07, sailP, sailMat, { flatUp: 0.4 });
+  plate(chest, [[-1.75, 2.35], ...top, [1.2, 2.4], [0.4, 2.3], [-0.8, 2.32]], 0.07, sailP, sailMat, { flatUp: 0.4, pos: [-chest.position.x, -chest.position.y, 0] });
   top.forEach(([x, y], i) => {
-    if (i % 1 === 0) tube(g, [[x, 2.3, 0], [x - 0.03, (2.3 + y) / 2, 0], [x - 0.05, y - 0.04, 0]],
-      [0.055, 0.045, 0.03], pal(0x6e3a22, 0x7d452a, 0x7d452a), mat, { radial: 8, bulge: 0.02 });
+    if (i % 1 === 0) tube(chest, [[x, 2.3, 0], [x - 0.03, (2.3 + y) / 2, 0], [x - 0.05, y - 0.04, 0]].map(offC),
+      [0.055, 0.045, 0.03], pal(0x6e3a22, 0x7d452a, 0x7d452a), mat, { radial: 8, bulge: 0.02, xOff: chest.position.x });
   });
-  tube(g, [[1.1, 2.2, 0], [1.62, 2.48, 0], [2.0, 2.55, 0]], [0.4, 0.3, 0.24], P, mat, { bulge: 0.08, wrinkle: 6 });
+  tube(chest, [[1.1, 2.2, 0], [1.62, 2.48, 0], [2.0, 2.55, 0]].map(offC), [0.4, 0.3, 0.24], P, mat, { bulge: 0.08, wrinkle: 6, xOff: chest.position.x });
   const { head, jaw, lids } = headTheropod(P, mat, {
     len: 1.55, h: 0.34, w: 0.26, teeth: 13, tooth: 0.17, nostrilX: 0.52, eyeR: 0.095,
     extra: (head) => { // small crest + terminal rosette bump on the snout
@@ -654,9 +680,9 @@ function buildSpinosaurus() {
       ell(head, [1.52, 0.02, 0], [0.2, 0.13, 0.17], P, mat, { noise: 0.04 });
     },
   });
-  head.position.set(2.02, 2.58, 0); head.rotation.z = -0.12; g.add(head);
+  head.position.set(...offC([2.02, 2.58, 0])); head.rotation.z = -0.12; chest.add(head);
   const tailPts = [[-0.95, 2.0, 0], [-2.2, 1.85, 0], [-3.45, 1.8, 0], [-4.6, 1.95, 0]];
-  const tail = chain(g, tailPts, [0.48, 0.34, 0.2, 0.05], P, mat, { bulge: 0.06 });
+  const tail = chain(pelvis, tailPts.map(offP), [0.48, 0.34, 0.2, 0.05], P, mat, { bulge: 0.06 });
   // paddle fin segments riding the tail chain
   const finH = [0.32, 0.52, 0.42];
   tail.forEach((seg, i) => {
@@ -666,18 +692,22 @@ function buildSpinosaurus() {
   });
   const legs = [], arms = [];
   for (const s of [-1, 1]) {
-    legs.push(legBiped(g, [-0.2, 1.88, s * 0.44], P, mat, { len: 1.88, thigh: 0.38, toe: 0.52, claw: 0.16 }));
-    arms.push(armTheropod(g, [0.98, 1.9, s * 0.5], P, mat, { len: 1.35, bulk: 1.25, claw: 0.24, thumb: true }));
+    legs.push(legBiped(pelvis, offP([-0.2, 1.88, s * 0.44]), P, mat, { len: 1.88, thigh: 0.38, toe: 0.52, claw: 0.16, articulated: true }));
+    arms.push(armTheropod(chest, offC([0.98, 1.9, s * 0.5]), P, mat, { len: 1.35, bulk: 1.25, claw: 0.24, thumb: true, articulated: true }));
   }
-  return anim({ g, rib, head, jaw, lids, tail, legs, arms, dewlap: dewlap(g, [1.55, 2.2, 0], 0.26, 0.44, P, mat) });
+  return anim({ g, rib, head, jaw, lids, tail, legs, arms, pelvis, chest, dewlap: dewlap(chest, offC([1.55, 2.2, 0]), 0.26, 0.44, P, mat) });
 }
 
 function buildParasaurolophus() {
   const g = new THREE.Group();
   const P = pal(0x9a6a34, 0xb98a4c, 0xe8d6ac, 0x6e4a22, 2.8);
   const mat = skinMat(TEX.medium, 0xff8a3d, { sssStr: 0.6 });
-  const rib = torsoBiped(g, P, mat, { bulk: 0.98, y: 2.1, tilt: 0.16 });
-  tube(g, [[1.05, 2.42, 0], [1.55, 2.95, 0], [1.85, 3.3, 0]], [0.4, 0.3, 0.24], P, mat, { bulge: 0.09, wrinkle: 6 });
+  const pelvis = new THREE.Group(); pelvis.position.set(-0.2, 2.02, 0); g.add(pelvis);
+  const chest = new THREE.Group(); chest.position.set(0.65, 2.2, 0); g.add(chest);
+  const offC = (p) => [p[0] - chest.position.x, p[1] - chest.position.y, (p[2] || 0) - chest.position.z];
+  const offP = (p) => [p[0] - pelvis.position.x, p[1] - pelvis.position.y, (p[2] || 0) - pelvis.position.z];
+  const rib = torsoBiped(g, P, mat, { bulk: 0.98, y: 2.1, tilt: 0.16, pelvis, chest });
+  tube(chest, [[1.05, 2.42, 0], [1.55, 2.95, 0], [1.85, 3.3, 0]].map(offC), [0.4, 0.3, 0.24], P, mat, { bulge: 0.09, wrinkle: 6, xOff: chest.position.x });
   const head = new THREE.Group(), lids = [];
   ell(head, [0.12, 0.05, 0], [0.42, 0.36, 0.27], P, mat, { noise: 0.035 });
   ell(head, [0.58, -0.06, 0], [0.5, 0.2, 0.3], P, mat, { noise: 0.025 });               // duck bill, wide + flat
@@ -692,20 +722,25 @@ function buildParasaurolophus() {
   // the great hollow crest sweeping back over the neck
   tube(head, [[0.32, 0.3, 0], [0.05, 0.72, 0], [-0.55, 0.98, 0], [-1.25, 1.02, 0], [-1.7, 0.92, 0]],
     [0.17, 0.15, 0.12, 0.09, 0.05], pal(0xa83c26, 0xbc5230, 0xd98a52), mat, { bulge: 0.03, wrinkle: 9 });
-  head.position.set(1.88, 3.38, 0); head.rotation.z = -0.1; g.add(head);
-  const tail = chain(g, [[-0.95, 2.15, 0], [-2.25, 2.05, 0], [-3.55, 2.05, 0], [-4.7, 2.2, 0]],
+  head.position.set(...offC([1.88, 3.38, 0])); head.rotation.z = -0.1; chest.add(head);
+  const tail = chain(pelvis, [[-0.95, 2.15, 0], [-2.25, 2.05, 0], [-3.55, 2.05, 0], [-4.7, 2.2, 0]].map(offP),
     [0.52, 0.38, 0.22, 0.04], P, mat, { bulge: 0.06 });
   const legs = [], arms = [];
   for (const s of [-1, 1]) {
-    legs.push(legBiped(g, [-0.2, 2.02, s * 0.44], P, mat, { len: 2.02, thigh: 0.4, toe: 0.46, claw: 0.1 }));
-    // longer forelimbs with hoof-like fingers (facultative quadruped)
-    const arm = new THREE.Group(); arm.position.set(0.95, 2.0, s * 0.48); g.add(arm); arms.push(arm);
+    legs.push(legBiped(pelvis, offP([-0.2, 2.02, s * 0.44]), P, mat, { len: 2.02, thigh: 0.4, toe: 0.46, claw: 0.1, articulated: true }));
+    // longer forelimbs with hoof-like fingers (facultative quadruped), elbow pivot for overlap
+    const arm = new THREE.Group(); arm.position.set(...offC([0.95, 2.0, s * 0.48])); chest.add(arm); arms.push(arm);
     ell(arm, [0, -0.3, 0], [0.2, 0.42, 0.17], P, mat, { rot: [0, 0, -0.12] });
-    tube(arm, [[0.06, -0.62, 0], [0.14, -1.15, s * 0.03], [0.2, -1.55, s * 0.05]], [0.13, 0.1, 0.09], P, mat, { bulge: 0.1 });
+    const elbow = [0.06, -0.62, 0], wrist = [0.2, -1.55, s * 0.05];
+    const fore = new THREE.Group(); fore.position.set(...elbow); arm.add(fore);
+    const sub = (p) => [p[0] - elbow[0], p[1] - elbow[1], (p[2] || 0) - elbow[2]];
+    tube(fore, [[0.06, -0.62, 0], [0.14, -1.15, s * 0.03], [0.2, -1.55, s * 0.05]].map(sub), [0.13, 0.1, 0.09], P, mat, { bulge: 0.1, xOff: elbow[0] });
     [-0.09, 0, 0.09].forEach((dz) =>
-      spike(arm, [0.2, -1.58, s * 0.05 + dz], [0.34, -1.72, s * 0.05 + dz * 1.5], 0.045, MAT.horn, { bend: [0.02, 0.03, 0] }));
+      spike(fore, sub([0.2, -1.58, s * 0.05 + dz]), sub([0.34, -1.72, s * 0.05 + dz * 1.5]), 0.045, MAT.horn, { bend: [0.02, 0.03, 0] }));
+    arm.userData.elbow = elbow; arm.userData.wrist = wrist; arm.userData.fore = fore;
+    arm.userData.foreRest = Math.atan2(wrist[1] - elbow[1], wrist[0] - elbow[0]);
   }
-  return anim({ g, rib, head, jaw, lids, tail, legs, arms, dewlap: dewlap(g, [1.5, 2.62, 0], 0.34, 0.68, P, mat) });
+  return anim({ g, rib, head, jaw, lids, tail, legs, arms, pelvis, chest, dewlap: dewlap(chest, offC([1.5, 2.62, 0]), 0.34, 0.68, P, mat) });
 }
 
 function buildTriceratops() {
@@ -751,8 +786,8 @@ function buildTriceratops() {
     [0.5, 0.34, 0.2, 0.05], P, mat, { bulge: 0.05 });
   const legs = [];
   for (const s of [-1, 1]) {
-    legs.push(legQuad(g, [-0.95, 1.5, s * 0.58], P, mat, { len: 1.5, r: 0.42 }));
-    legs.push(legQuad(g, [0.95, 1.52, s * 0.56], P, mat, { len: 1.52, r: 0.38, wrinkle: 5 }));
+    legs.push(legQuad(g, [-0.95, 1.5, s * 0.58], P, mat, { len: 1.5, r: 0.42, articulated: true }));
+    legs.push(legQuad(g, [0.95, 1.52, s * 0.56], P, mat, { len: 1.52, r: 0.38, wrinkle: 5, articulated: true }));
   }
   return anim({ g, rib, head, jaw, lids, tail, legs, dewlap: dewlap(g, [1.95, 1.25, 0], 0.36, 0.55, P, mat) });
 }
@@ -805,8 +840,8 @@ function buildStegosaurus() {
   }
   const legs = [];
   for (const s of [-1, 1]) {
-    legs.push(legQuad(g, [-0.95, 1.78, s * 0.55], P, mat, { len: 1.78, r: 0.44 }));
-    legs.push(legQuad(g, [1.05, 1.34, s * 0.5], P, mat, { len: 1.34, r: 0.32, wrinkle: 5 }));
+    legs.push(legQuad(g, [-0.95, 1.78, s * 0.55], P, mat, { len: 1.78, r: 0.44, articulated: true }));
+    legs.push(legQuad(g, [1.05, 1.34, s * 0.5], P, mat, { len: 1.34, r: 0.32, wrinkle: 5, articulated: true }));
   }
   return anim({ g, rib, head, jaw, lids, tail, legs, dewlap: dewlap(g, [2.2, 0.95, 0], 0.26, 0.42, P, mat) });
 }
@@ -860,8 +895,8 @@ function buildAnkylosaurus() {
   ell(club, [-0.32, 0, 0], [0.55, 0.4, 0.42], armorP, armorMat, { noise: 0.08 });
   const legs = [];
   for (const s of [-1, 1]) {
-    legs.push(legQuad(g, [-1.0, 1.02, s * 0.72], P, mat, { len: 1.02, r: 0.4 }));
-    legs.push(legQuad(g, [1.0, 1.04, s * 0.68], P, mat, { len: 1.04, r: 0.36, wrinkle: 5 }));
+    legs.push(legQuad(g, [-1.0, 1.02, s * 0.72], P, mat, { len: 1.02, r: 0.4, articulated: true }));
+    legs.push(legQuad(g, [1.0, 1.04, s * 0.68], P, mat, { len: 1.04, r: 0.36, wrinkle: 5, articulated: true }));
   }
   return anim({ g, rib, head, jaw, lids, tail, legs, dewlap: dewlap(g, [2.0, 0.82, 0], 0.3, 0.4, P, mat) });
 }
@@ -894,8 +929,8 @@ function buildBrachiosaurus() {
     [0.58, 0.4, 0.24, 0.05], P, mat, { bulge: 0.05 });
   const legs = [];
   for (const s of [-1, 1]) {
-    legs.push(legQuad(g, [-1.05, 2.62, s * 0.62], P, mat, { len: 2.62, r: 0.5 }));
-    legs.push(legQuad(g, [1.05, 3.05, s * 0.6], P, mat, { len: 3.05, r: 0.46, wrinkle: 2.6 }));
+    legs.push(legQuad(g, [-1.05, 2.62, s * 0.62], P, mat, { len: 2.62, r: 0.5, articulated: true }));
+    legs.push(legQuad(g, [1.05, 3.05, s * 0.6], P, mat, { len: 3.05, r: 0.46, wrinkle: 2.6, articulated: true }));
   }
   // throat skin hanging from the lower neck segment
   const dew = dewlap(neck[0], [0.75, 1.05, 0], 0.4, 0.85, P, mat);
@@ -1059,10 +1094,13 @@ const animals = ROSTER.map(([name, cat, size, build, pos, rotY, fact]) => {
   return a;
 });
 
-// ---------- Raptor locomotion: gait, foot locking, pounce ----------
-// The other seven keep idle life (below); the raptor patrols a short ellipse
-// around its home spot so the gait is visible inside the showcase framing.
+// ---------- Locomotion for all eight: gait, foot locking, actions ----------
+// Every animal patrols a short ellipse around its home spot so the gait is
+// visible inside the showcase framing. Bipeds alternate (0, .5); quadrupeds
+// walk a lateral sequence LH -> LF -> RH -> RF (0, .25, .5, .75 — the order
+// their legs are built in), duty factor high enough that 3 feet stay planted.
 const angLerp = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
+const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 // Same height field the ground mesh is built from, so feet/body can align to
 // the surface normal. The showcase clearing is flat, so there the normal is
 // straight up and feet simply stay flat to the ground plane.
@@ -1070,38 +1108,67 @@ function groundH(x, z) {
   const d = Math.hypot(x, z + 4);
   return (fbm(x * 0.03, 0, z * 0.03) - 0.5) * 7 * sstep(52, 120, d) - sstep(95, 150, d) * 2;
 }
+const LOCO = {
+  Velociraptor:    { quad: false, speed: 1.02, stride: 0.95, duty: 0.62, rx: 3.4, rz: 1.7, u0: 0,   action: 'Pounce',              leapDist: 3.1, crouchY: 0.16, jaw: 0.35, tip: 'anticipation, hang time, landing on the ring' },
+  Allosaurus:      { quad: false, speed: 1.3,  stride: 1.7,  duty: 0.6,  rx: 3.4, rz: 1.8, u0: 2.1, action: 'Lunge-bite',          leapDist: 3.6, leapH: 0.55, crouchY: 0.24, jaw: 1, tip: 'crouch-load, lunge, jaws open, landing compress' },
+  Spinosaurus:     { quad: false, speed: 1.12, stride: 1.6,  duty: 0.62, rx: 3.4, rz: 1.7, u0: 4.0, action: 'Lunge-snap',          leapDist: 3.2, leapH: 0.38, crouchY: 0.2,  jaw: 1, tip: 'low crouch, snap-lunge off the water’s edge, settle' },
+  Parasaurolophus: { quad: false, speed: 1.28, stride: 1.65, duty: 0.6,  rx: 3.2, rz: 1.7, u0: 1.2, action: 'Bound',               leapDist: 3.4, leapH: 0.78, crouchY: 0.22, jaw: 0.2, armAmp: 0.12, tip: 'startle bound — anticipation, hang, soft landing' },
+  Brachiosaurus:   { quad: true,  speed: 0.85, stride: 1.7,  duty: 0.78, rx: 3.6, rz: 2.0, u0: 3.1, action: 'Neck sweep + stomp',  display: 'neck', crouchY: 0.1, tip: 'neck kinetic chain sweeps, forefoot stomps and plants' },
+  Triceratops:     { quad: true,  speed: 0.82, stride: 1.1,  duty: 0.74, rx: 3.0, rz: 1.7, u0: 5.2, action: 'Charge',              leapDist: 3.8, leapH: 0.3, crouchY: 0.14, lower: 1, tip: 'pawing anticipation, head down, gallop-suspension charge' },
+  Stegosaurus:     { quad: true,  speed: 0.72, stride: 1.0,  duty: 0.76, rx: 3.0, rz: 1.6, u0: 0.7, action: 'Tail swing',          display: 'tail', crouchY: 0.1, tip: 'counter-twist anticipation, thagomizer swings through' },
+  Ankylosaurus:    { quad: true,  speed: 0.62, stride: 0.88, duty: 0.8,  rx: 2.8, rz: 1.5, u0: 2.8, action: 'Club swing',          display: 'tail', crouchY: 0.08, tip: 'slow heavy wind-up, club follows through on its springs' },
+};
+let patrolAll = !params.has('patrol0'), gaitMul = 1;
+for (const a of animals) {
+  const cfg = a.cfg = LOCO[a.name];
+  const home = a.g.position.clone();
+  Object.assign(a, {
+    state: patrolAll ? 'walk' : 'idle', stateT: 0,
+    speed: cfg.speed * 0.55, prevSpeed: cfg.speed * 0.55, accel: 0,
+    heading: a.baseRotY, prevHeading: a.baseRotY, yawRate: 0,
+    gait: 0.15, gaitTotal: 0.15 + cfg.u0, duty: cfg.duty, stride: cfg.stride, chainSpeedF: 0,
+    patrol: { cx: home.x, cz: home.z - cfg.rz, rx: cfg.rx, rz: cfg.rz, u: cfg.u0 },
+    pose: { crouch: 0, crouchV: 0, pitch: 0, pitchV: 0, reach: 0, reachV: 0, tuck: 0, tuckV: 0,
+            swing: 0, swingV: 0, lower: 0, lowerV: 0, jaw: 0, jawV: 0 },
+    armState: (a.arms || []).map(() => ({ swing: 0, v: 0, elbow: 0, ev: 0 })),
+    inertPos: new THREE.Vector3(), inertYaw: 0, leap: null, anchor: home.clone(), home,
+  });
+  a.g.rotation.order = 'YZX'; // yaw, then pitch (z, forward is +x), then roll (x)
+  a.g.updateMatrixWorld(true);
+  const offs = cfg.quad ? [0, 0.25, 0.5, 0.75] : [0, 0.5]; // lateral sequence / alternate
+  a.feet = a.legs.map((leg, i) => {
+    const J = leg.userData.joints;
+    const hipLocal = a.g.worldToLocal(leg.getWorldPosition(new THREE.Vector3()));
+    const target = a.g.localToWorld(new THREE.Vector3(
+      hipLocal.x + J.footNeutral[0], 0, hipLocal.z));
+    target.y = groundH(target.x, target.z);
+    return {
+      leg, hipLocal, offset: offs[i] || 0, mode: 'stance', pitch: 0, lift: 0.12,
+      target, from: target.clone(), to: target.clone(), swingT: 0, swingDur: 0.35, lastCycle: -1,
+    };
+  });
+  // Inertialization: start exactly at the showcase home pose/heading, blend
+  // onto the patrol ellipse as the offsets decay — no pop on load or toggle.
+  const P = a.patrol;
+  a.inertPos.copy(home).sub(patrolPos(a, P.u, new THREE.Vector3())); a.inertPos.y = 0;
+  const deriv = patrolDeriv(a, P.u, new THREE.Vector3());
+  a.inertYaw = angDiff(a.heading, Math.atan2(-deriv.z, deriv.x));
+}
 const raptor = animals.find(a => a.isRaptor);
-Object.assign(raptor, {
-  state: params.has('patrol0') ? 'idle' : 'walk', stateT: 0, patrolOn: !params.has('patrol0'),
-  speed: 0.55, prevSpeed: 0.55, speedMul: 1, accel: 0, heading: 0, prevHeading: 0, yawRate: 0,
-  gait: 0.15, gaitTotal: 0.15, duty: 0.62, stride: 0.95, chainSpeedF: 0,
-  patrol: { cx: -7, cz: 11.8, rx: 3.4, rz: 1.7, u: 0 },
-  pose: { crouch: 0, crouchV: 0, pitch: 0, pitchV: 0, reach: 0, reachV: 0, tuck: 0, tuckV: 0 },
-  armState: [{ swing: 0, v: 0, elbow: 0, ev: 0 }, { swing: 0, v: 0, elbow: 0, ev: 0 }],
-  inertPos: new THREE.Vector3(), inertYaw: 0, pounce: null,
-  anchor: raptor.g.position.clone(),
-});
-raptor.g.rotation.order = 'YZX'; // yaw, then pitch (z, forward is +x), then roll (x)
-raptor.g.rotation.y = 0;         // patrol starts at its home spot, heading +x
-raptor.g.updateMatrixWorld(true);
-raptor.feet = raptor.legs.map((leg, i) => {
-  const target = leg.localToWorld(new THREE.Vector3(0.27, -1.72, 0));
-  target.y = groundH(target.x, target.z);
-  return {
-    leg, side: i ? 1 : -1, offset: i * 0.5, mode: 'stance', pitch: 0, lift: 0.12,
-    target, from: target.clone(), to: target.clone(), swingT: 0, swingDur: 0.35, lastCycle: -1,
-  };
-});
-// Landing-target ring: makes the motion-warped pounce destination visible.
+// Landing-target ring: makes the motion-warped leap destination visible.
 const pounceRing = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.54, 36),
   new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
 pounceRing.rotation.x = -Math.PI / 2; pounceRing.visible = false; scene.add(pounceRing);
 
-const patrolPos = (u, out) => out.set(raptor.patrol.cx + raptor.patrol.rx * Math.sin(u), 0,
-  raptor.patrol.cz + raptor.patrol.rz * Math.cos(u));
-const patrolDeriv = (u, out) => out.set(raptor.patrol.rx * Math.cos(u), 0, -raptor.patrol.rz * Math.sin(u));
+function patrolPos(a, u, out) {
+  return out.set(a.patrol.cx + a.patrol.rx * Math.sin(u), 0,
+    a.patrol.cz + a.patrol.rz * Math.cos(u));
+}
+function patrolDeriv(a, u, out) {
+  return out.set(a.patrol.rx * Math.cos(u), 0, -a.patrol.rz * Math.sin(u));
+}
 // Spring pose channel: every state change blends through these (plus decaying
-// inertial offsets), so idle/walk/anticipate/pounce/land never pop.
+// inertial offsets), so idle/walk/anticipate/leap/display/land never pop.
 function chan(a, key, target, k, damp, dt) {
   const vk = key + 'V';
   a.pose[vk] += ((target - a.pose[key]) * k - a.pose[vk] * damp) * dt;
@@ -1112,48 +1179,88 @@ function startSwing(foot, to, dur, lift) {
   foot.mode = 'swing'; foot.from.copy(foot.target); foot.to.copy(to);
   foot.swingT = 0; foot.swingDur = Math.max(0.12, dur); foot.lift = lift;
 }
-function triggerPounce() {
-  const a = raptor;
-  if (a.state === 'anticipate' || a.state === 'pounce' || a.state === 'land') return false;
-  const start = a.g.position.clone(); start.y = groundH(start.x, start.z);
+const fwdOf = (a) => new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
+const sideOf = (a) => new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+function neutralFoot(a, foot, base, fwd, sideV) {
+  const J = foot.leg.userData.joints;
+  const p = base.clone()
+    .addScaledVector(fwd, (foot.hipLocal.x + J.footNeutral[0]) * a.size)
+    .addScaledVector(sideV, foot.hipLocal.z * a.size);
+  p.y = groundH(p.x, p.z);
+  return p;
+}
+function triggerAction(a) {
+  if (!a || a.state === 'anticipate' || a.state === 'leap' || a.state === 'display' || a.state === 'land') return false;
+  const cfg = a.cfg, start = a.g.position.clone();
+  start.y = groundH(start.x, start.z);
+  a.anchor.copy(start);
+  if (cfg.display) { // in-place display: feet stay locked, body/tail/neck do the work
+    a.leap = { start, target: start.clone(), targetU: null, dist: 0, dur: cfg.display === 'neck' ? 1.4 : 1.15, height: 0 };
+    a.state = 'anticipate'; a.stateT = 0;
+    return true;
+  }
   let target, targetU = null;
-  if (a.patrolOn) {
+  if (patrolAll) {
     // Motion warping: pick a landing point on the patrol path ahead, then warp
     // the whole trajectory (distance, duration, height) to land exactly on it.
-    const d = patrolDeriv(a.patrol.u, new THREE.Vector3()).length();
-    targetU = a.patrol.u + 3.1 / d;
-    target = patrolPos(targetU, new THREE.Vector3());
+    const d = patrolDeriv(a, a.patrol.u, new THREE.Vector3()).length();
+    targetU = a.patrol.u + cfg.leapDist / d;
+    target = patrolPos(a, targetU, new THREE.Vector3());
   } else {
-    target = start.clone().add(new THREE.Vector3(Math.cos(a.heading) * 3.1, 0, -Math.sin(a.heading) * 3.1));
+    const f = fwdOf(a);
+    target = start.clone().addScaledVector(f, cfg.leapDist);
   }
   target.y = groundH(target.x, target.z);
   const f = target.clone().sub(start).setY(0).normalize();
   const sideV = new THREE.Vector3(-f.z, 0, f.x);
+  const headAt = Math.atan2(-f.z, f.x);
   const landFeet = a.feet.map((foot, i) => {
-    const p = target.clone().addScaledVector(f, i ? -0.14 : 0.2).addScaledVector(sideV, foot.side * 0.2);
-    p.y = groundH(p.x, p.z); return p;
+    const p = neutralFoot(a, foot, target, f, sideV);
+    if (!cfg.quad) p.addScaledVector(f, i ? -0.14 : 0.2); // staggered biped landing
+    p.y = groundH(p.x, p.z);
+    return p;
   });
-  a.pounce = { start, target, targetU, dist: start.distanceTo(target), landFeet, dur: 0.7, height: 1 };
+  a.leap = { start, target, targetU, dist: start.distanceTo(target), landFeet, headAt,
+             dur: 0.7, height: cfg.leapH ?? (0.5 + cfg.leapDist * 0.17) };
   a.state = 'anticipate'; a.stateT = 0; // anticipation: crouch/load before launch
   pounceRing.position.set(target.x, target.y + 0.04, target.z);
+  pounceRing.scale.setScalar(0.7 + a.size * 0.55);
   pounceRing.visible = true;
   return true;
 }
-function updateRaptor(dt, t) {
-  const a = raptor, P = a.patrol;
+function setPatrolAll(on) {
+  patrolAll = on;
+  for (const a of animals) {
+    if (!on && a.state === 'walk') {
+      a.state = 'idle'; a.stateT = 0; a.anchor.copy(a.g.position);
+    } else if (on && a.state === 'idle') {
+      // Resume the ellipse from the nearest point; the offset inertializes away.
+      const P = a.patrol, pos = a.g.position;
+      P.u = Math.atan2((pos.x - P.cx) / P.rx, (pos.z - P.cz) / P.rz);
+      a.inertPos.copy(pos).sub(patrolPos(a, P.u, new THREE.Vector3())); a.inertPos.y = 0;
+      const deriv = patrolDeriv(a, P.u, new THREE.Vector3());
+      a.inertYaw = angDiff(a.heading, Math.atan2(-deriv.z, deriv.x));
+      a.state = 'walk'; a.stateT = 0;
+      a.feet.forEach(f => { f.lastCycle = -1; });
+    }
+  }
+}
+function updateLoco(a, dt, t) {
+  const cfg = a.cfg, P = a.patrol;
   a.stateT += dt;
-  let crouchT = 0, pitchT = 0, reachT = 0, tuckT = 0, flightY = 0;
+  let crouchT = 0, pitchT = 0, reachT = 0, tuckT = 0, swingT = 0, lowerT = 0, jawT = 0, flightY = 0;
   const pos = a.g.position;
   if (a.state === 'walk') {
     // Stride warping: stride length and duty factor scale with speed, and
     // frequency = speed / stride, so planted feet never skate at any speed.
-    a.speed += (1.02 * a.speedMul - a.speed) * (1 - Math.exp(-dt * 1.5));
-    a.stride = clamp(0.52 + 0.48 * a.speed, 0.52, 1.3);
-    a.duty = clamp(0.7 - 0.1 * a.speed, 0.5, 0.68); // stance fraction of the cycle
+    a.speed += (cfg.speed * gaitMul - a.speed) * (1 - Math.exp(-dt * 1.5));
+    const sr = a.speed / cfg.speed;
+    a.stride = cfg.stride * clamp(0.68 + 0.32 * sr, 0.6, 1.35);
+    a.duty = clamp(cfg.duty - 0.07 * (sr - 1), cfg.quad ? 0.62 : 0.48, 0.84);
     const freq = a.speed / a.stride;
-    const deriv = patrolDeriv(P.u, new THREE.Vector3());
+    const deriv = patrolDeriv(a, P.u, new THREE.Vector3());
     P.u += a.speed * dt / Math.max(0.4, deriv.length());
-    patrolPos(P.u, pos);
+    patrolPos(a, P.u, pos);
     a.inertPos.multiplyScalar(Math.exp(-dt * 1.7)); // inertialization offset decays
     pos.add(a.inertPos);
     a.heading = Math.atan2(-deriv.z, deriv.x) + a.inertYaw;
@@ -1161,84 +1268,116 @@ function updateRaptor(dt, t) {
     a.gaitTotal += freq * dt; a.gait = a.gaitTotal % 1;
     // Foot locking: a stance foot's world target is fixed; swing feet are
     // placed ahead by half the stance travel so they pass under the hip.
-    const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
-    const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+    const fwd = fwdOf(a), sideV = sideOf(a);
     for (const foot of a.feet) {
       const total = a.gaitTotal + foot.offset, cycle = Math.floor(total), frac = total - cycle;
       if (foot.mode === 'stance' && frac >= a.duty && foot.lastCycle !== cycle) {
         foot.lastCycle = cycle;
         const swingDur = (1 - a.duty) / Math.max(0.2, freq);
-        const hip = pos.clone().addScaledVector(fwd, -0.18 * a.size)
-          .addScaledVector(sideV, foot.side * 0.3 * a.size);
+        const hip = pos.clone()
+          .addScaledVector(fwd, foot.hipLocal.x * a.size)
+          .addScaledVector(sideV, foot.hipLocal.z * a.size);
         const to = hip.addScaledVector(fwd, a.speed * swingDur + a.duty * a.stride / 2)
-          .addScaledVector(sideV, foot.side * 0.03);
+          .addScaledVector(sideV, Math.sign(foot.hipLocal.z) * 0.03);
         to.y = groundH(to.x, to.z);
-        startSwing(foot, to, swingDur, 0.1 + 0.09 * clamp(a.speed, 0, 1.4));
+        startSwing(foot, to, swingDur, (0.07 + 0.08 * clamp(sr, 0, 1.6)) * a.size + 0.03);
       }
     }
   } else if (a.state === 'idle') {
     a.speed *= Math.exp(-dt * 2.4);
     pos.x = a.anchor.x; pos.z = a.anchor.z;
     // Adjustment steps: settle each foot under its hip, one at a time, locked between.
-    const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
-    const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
-    const other = a.feet.find(f => f.mode === 'swing');
-    if (!other) for (const foot of a.feet) {
-      const neutral = pos.clone().addScaledVector(fwd, 0.05)
-        .addScaledVector(sideV, foot.side * 0.3 * a.size);
-      neutral.y = groundH(neutral.x, neutral.z);
-      if (foot.target.distanceTo(neutral) > 0.24) { startSwing(foot, neutral, 0.38, 0.07); break; }
+    const fwd = fwdOf(a), sideV = sideOf(a);
+    if (!a.feet.some(f => f.mode === 'swing')) for (const foot of a.feet) {
+      const neutral = neutralFoot(a, foot, pos, fwd, sideV);
+      if (foot.target.distanceTo(neutral) > 0.22 * a.size + 0.08) {
+        startSwing(foot, neutral, 0.38, 0.07 * a.size + 0.02); break;
+      }
     }
   } else if (a.state === 'anticipate') {
     a.speed *= Math.exp(-dt * 5);
-    crouchT = 1; pitchT = -0.05; reachT = -0.45; // load: hips drop, arms swing back
-    const p = a.pounce, want = Math.atan2(-(p.target.z - p.start.z), p.target.x - p.start.x);
-    a.heading = angLerp(a.heading, want, 1 - Math.exp(-dt * 6));
-    pos.x = p.start.x; pos.z = p.start.z;
-    if (a.stateT >= 0.5) {
-      a.state = 'pounce'; a.stateT = 0;
-      p.dur = clamp(p.dist / 4.6, 0.55, 0.85);       // warped to the target distance
-      p.height = 0.5 + p.dist * 0.17;
-      a.pose.crouchV -= 5.5;                          // spring release out of the crouch
-      a.feet.forEach(f => { f.mode = 'air'; });
+    crouchT = 1; pitchT = cfg.lower ? 0.05 : -0.05; // load: hips drop (charge: head lowers)
+    reachT = cfg.display ? 0 : -0.45;               // arms swing back before the leap
+    swingT = cfg.display ? -0.75 : 0;               // counter-twist wind-up
+    lowerT = cfg.lower || 0; jawT = (cfg.jaw || 0) * 0.55;
+    pos.x = a.anchor.x; pos.z = a.anchor.z;
+    if (a.leap && a.leap.headAt !== undefined)
+      a.heading = angLerp(a.heading, a.leap.headAt, 1 - Math.exp(-dt * 6));
+    if (a.stateT >= (cfg.lower ? 0.65 : 0.5)) {
+      a.stateT = 0;
+      a.pose.crouchV -= 5.5; // spring release out of the crouch
+      if (cfg.display) {
+        a.state = 'display';
+        if (cfg.display === 'neck') a.feet[1].mode = 'air'; // stomping forefoot
+      } else {
+        a.state = 'leap';
+        const p = a.leap;
+        p.dur = clamp(p.dist / (cfg.lower ? 5.6 : 4.6), 0.55, 0.95); // warped to distance
+        a.feet.forEach(f => { f.mode = 'air'; });
+      }
     }
-  } else if (a.state === 'pounce') {
-    const p = a.pounce, s = clamp(a.stateT / p.dur, 0, 1);
+  } else if (a.state === 'leap') {
+    const p = a.leap, s = clamp(a.stateT / p.dur, 0, 1);
     // Hang time: warp phase so it moves slower near the apex, faster at the ends.
     const u = s + 0.34 * Math.sin(2 * Math.PI * s) / (2 * Math.PI);
     pos.lerpVectors(p.start, p.target, u);
     flightY = 4 * p.height * u * (1 - u);
     pitchT = Math.atan(4 * p.height * (1 - 2 * u) / Math.max(0.5, p.dist)) * 0.62;
-    tuckT = s < 0.55 ? 1 : 0; reachT = 1;             // legs tuck, claws reach for the target
+    tuckT = s < 0.55 ? 1 : 0; reachT = 1; // legs tuck, then reach for the landing
+    lowerT = cfg.lower || 0; jawT = cfg.jaw || 0;
     a.speed = p.dist / p.dur;
-    const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
-    const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+    const fwd = fwdOf(a), sideV = sideOf(a);
     a.feet.forEach((foot, i) => {
+      const J = foot.leg.userData.joints;
       const want = s < 0.6
-        ? pos.clone().addScaledVector(fwd, -0.3).addScaledVector(sideV, foot.side * 0.2).setY(flightY + 0.32)
+        ? pos.clone().addScaledVector(fwd, foot.hipLocal.x * a.size - 0.28 * a.size)
+            .addScaledVector(sideV, foot.hipLocal.z * a.size)
+            .setY(flightY + 0.34 * a.size)
         : p.landFeet[i].clone();
       foot.target.lerp(want, 1 - Math.exp(-dt * 11));
-      foot.pitch = -0.35 * Math.sin(Math.PI * s);
+      foot.pitch = -0.35 * Math.sin(Math.PI * s) * (cfg.quad ? 0.5 : 1);
     });
     if (s >= 1) {
-      a.state = 'land'; a.stateT = 0;                 // landing recovery (below)
+      a.state = 'land'; a.stateT = 0; // landing recovery (below)
       pos.copy(p.target);
-      if (a.patrolOn && p.targetU !== null) P.u = p.targetU;
+      if (patrolAll && p.targetU !== null) P.u = p.targetU;
       a.anchor.copy(p.target);
       a.feet.forEach((f, i) => { f.mode = 'stance'; f.target.copy(p.landFeet[i]); f.pitch = 0; });
-      a.pose.crouchV += 7.5; a.pose.pitchV -= 2.2;    // compress on touchdown
-      a.speed = 0.15; pounceRing.visible = false;
+      a.pose.crouchV += 7.5; a.pose.pitchV -= 2.2; // compress on touchdown
+      a.speed = cfg.speed * 0.2; pounceRing.visible = false;
+    }
+  } else if (a.state === 'display') {
+    const p = a.leap, s = clamp(a.stateT / p.dur, 0, 1);
+    pos.x = a.anchor.x; pos.z = a.anchor.z;
+    swingT = s < 0.42 ? 1 : 0;          // swing through, spring overshoot settles it
+    crouchT = s < 0.3 ? 0.5 : 0.15;
+    pitchT = cfg.display === 'neck' ? -0.04 : 0.03;
+    a.speed *= Math.exp(-dt * 4);
+    if (cfg.display === 'neck') { // forefoot stomp: lift, plant, foot locks again
+      const foot = a.feet[1], fwd = fwdOf(a), sideV = sideOf(a);
+      const neutral = neutralFoot(a, foot, pos, fwd, sideV);
+      foot.target.copy(neutral);
+      foot.target.y += Math.sin(Math.PI * clamp(s * 1.12, 0, 1)) * 0.42 * a.size;
+      foot.target.addScaledVector(fwd, Math.sin(Math.PI * s) * 0.3 * a.size);
+      foot.pitch = -0.4 * Math.sin(Math.PI * s);
+    }
+    if (s >= 1) {
+      a.state = 'land'; a.stateT = 0;
+      a.feet.forEach(f => { if (f.mode === 'air') { f.mode = 'stance'; f.pitch = 0; } });
+      a.pose.crouchV += 4.5; // stomp / swing settle compress
     }
   } else if (a.state === 'land') {
     pos.x = a.anchor.x; pos.z = a.anchor.z;
-    crouchT = a.stateT < 0.3 ? 0.85 : 0;              // compress, then settle back up
+    crouchT = a.stateT < 0.3 ? 0.85 : 0; // compress, then settle back up
     pitchT = a.stateT < 0.3 ? -0.06 : 0; reachT = a.stateT < 0.3 ? 0.35 : 0;
+    lowerT = (cfg.lower || 0) * (a.stateT < 0.3 ? 0.7 : 0);
+    jawT = (cfg.jaw || 0) * (a.stateT < 0.3 ? 0.4 : 0);
     if (a.stateT >= 0.7) {
-      a.state = a.patrolOn ? 'walk' : 'idle'; a.stateT = 0;
-      if (a.state === 'walk') { // inertialize heading from pounce chord to path tangent
-        const deriv = patrolDeriv(P.u, new THREE.Vector3());
-        a.inertYaw = Math.atan2(Math.sin(a.heading - Math.atan2(-deriv.z, deriv.x)),
-          Math.cos(a.heading - Math.atan2(-deriv.z, deriv.x)));
+      a.state = patrolAll ? 'walk' : 'idle'; a.stateT = 0;
+      if (a.state === 'walk') { // inertialize heading from leap chord to path tangent
+        const deriv = patrolDeriv(a, P.u, new THREE.Vector3());
+        a.inertYaw = angDiff(a.heading, Math.atan2(-deriv.z, deriv.x));
+        a.inertPos.set(0, 0, 0);
       }
       a.gaitTotal = Math.floor(a.gaitTotal) + a.duty - 0.03; // recovery step first
       a.feet.forEach(f => { f.lastCycle = -1; });
@@ -1255,91 +1394,112 @@ function updateRaptor(dt, t) {
     if (s >= 1) { foot.mode = 'stance'; foot.target.copy(foot.to); foot.pitch = 0; }
   }
   if (pounceRing.visible) {
-    const pulse = 1 + Math.sin(t * 9) * 0.14;
-    pounceRing.scale.set(pulse, pulse, 1);
+    const pulse = (0.7 + a.size * 0.55) * (1 + Math.sin(t * 9) * 0.1);
+    if (a.leap) pounceRing.scale.set(pulse, pulse, 1);
   }
   // Pose channels (spring-blended = inertialized transitions)
   chan(a, 'crouch', crouchT, 95, 13, dt);
   chan(a, 'pitch', pitchT, 75, 11, dt);
   chan(a, 'reach', reachT, 95, 12, dt);
   chan(a, 'tuck', tuckT, 85, 12, dt);
-  const speedF = a.chainSpeedF = clamp(a.speed / 1.05, 0, 1.45) * (a.state === 'walk' ? 1 : 0.25);
+  chan(a, 'swing', swingT, cfg.quad ? 34 : 60, cfg.quad ? 5.2 : 9, dt); // heavy tails swing slower
+  chan(a, 'lower', lowerT, 70, 11, dt);
+  chan(a, 'jaw', jawT, 80, 11, dt);
+  const speedF = a.chainSpeedF = clamp(a.speed / cfg.speed, 0, 1.6) * (a.state === 'walk' ? 1 : 0.25);
   a.accel = lerp(a.accel, clamp((a.speed - a.prevSpeed) / Math.max(dt, 0.001), -4, 4), 1 - Math.exp(-dt * 5));
   a.prevSpeed = a.speed;
-  a.yawRate = lerp(a.yawRate, clamp((a.heading - a.prevHeading) / Math.max(dt, 0.001), -3, 3), 1 - Math.exp(-dt * 5));
+  a.yawRate = lerp(a.yawRate, clamp(angDiff(a.heading, a.prevHeading) / Math.max(dt, 0.001), -3, 3), 1 - Math.exp(-dt * 5));
   a.prevHeading = a.heading;
   // Additive lean, layered on the base pose: pitch into acceleration,
   // roll into the turn (centripetal), plus surface-normal alignment.
-  const fwd = new THREE.Vector3(Math.cos(a.heading), 0, -Math.sin(a.heading));
-  const sideV = new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading));
+  const fwd = fwdOf(a), sideV = sideOf(a);
   const slopeF = (groundH(pos.x + fwd.x * 0.8, pos.z + fwd.z * 0.8) - groundH(pos.x - fwd.x * 0.8, pos.z - fwd.z * 0.8)) / 1.6;
   const slopeS = (groundH(pos.x + sideV.x * 0.8, pos.z + sideV.z * 0.8) - groundH(pos.x - sideV.x * 0.8, pos.z - sideV.z * 0.8)) / 1.6;
   const alignPitch = Math.atan(slopeF) * 0.7, alignRoll = -Math.atan(slopeS) * 0.7;
-  const leanPitch = clamp(-a.accel * 0.055, -0.09, 0.09);
-  const leanRoll = clamp(-a.yawRate * a.speed * 0.05, -0.12, 0.12);
+  const leanPitch = clamp(-a.accel * 0.04, -0.08, 0.08);
+  const leanRoll = clamp(-a.yawRate * a.speed * 0.045, -0.11, 0.11);
   const wave = Math.sin(2 * Math.PI * a.gait);
   const waveLag = (lag) => Math.sin(2 * Math.PI * (a.gait - lag));
-  const bob = Math.sin(4 * Math.PI * a.gait + 0.6) * (0.012 + 0.02 * speedF)
-    + Math.sin(t * 1.05 + a.phase) * 0.008;
-  pos.y = groundH(pos.x, pos.z) + flightY + bob - a.pose.crouch * 0.16;
-  a.g.rotation.y = a.heading;
-  a.g.rotation.z = a.pose.pitch + leanPitch + alignPitch + waveLag(0.05) * 0.018 * speedF;
-  a.g.rotation.x = wave * 0.032 * speedF + leanRoll + alignRoll
+  const bobAmp = (cfg.quad ? 0.016 : 0.026) * a.size;
+  const bob = Math.sin((cfg.quad ? 2 : 4) * Math.PI * a.gait + 0.6) * bobAmp * (0.4 + speedF)
+    + Math.sin(t * 1.05 + a.phase) * 0.008 * a.size;
+  pos.y = groundH(pos.x, pos.z) + flightY + bob - a.pose.crouch * cfg.crouchY;
+  // Body counter-rotation: bipeds yaw pelvis vs chest; quadrupeds (no spine
+  // pivots — armor/plates/scutes are one mass) sway the whole body against
+  // head and tail, lagged along the kinetic chain.
+  const bodyYaw = cfg.quad ? waveLag(0.06) * 0.022 * speedF - a.pose.swing * 0.09 : 0;
+  a.g.rotation.y = a.heading + bodyYaw;
+  a.g.rotation.z = a.pose.pitch + leanPitch + alignPitch
+    + waveLag(0.05) * (cfg.quad ? 0.014 : 0.018) * speedF - a.pose.lower * 0.05;
+  a.g.rotation.x = wave * (cfg.quad ? 0.04 : 0.032) * speedF + leanRoll + alignRoll
     + Math.sin(t * 0.42 + a.phase) * 0.006;
-  // Counter-rotation + kinetic chain: pelvis yaw leads, chest yaws opposite
-  // with a phase lag, head counters further along the chain.
   const idleSway = Math.sin(t * 0.5 + a.phase) * 0.02;
-  a.pelvis.rotation.y = wave * 0.085 * speedF + idleSway;
-  a.chest.rotation.y = -waveLag(0.07) * 0.105 * speedF - idleSway * 1.3;
-  a.pelvis.rotation.z = a.pose.crouch * 0.1 + waveLag(0) * 0.02 * speedF;
-  a.chest.rotation.z = -a.pose.crouch * 0.07 + waveLag(0.08) * 0.025 * speedF - a.pose.reach * 0.05;
-  a.pelvis.rotation.x = wave * 0.03 * speedF;
-  a.chest.rotation.x = -waveLag(0.07) * 0.035 * speedF;
-  const hb = a.head.userData.baseRot;
-  const headLock = (a.state === 'anticipate' || a.state === 'pounce') ? 0.85 : 0;
-  a.head.rotation.y = hb.y + (-waveLag(0.16) * 0.14 * speedF
-    + Math.sin(t * 0.34 + a.phase) * 0.2 + Math.sin(t * 0.11 + a.phase * 2.7) * 0.13) * (1 - headLock);
-  a.head.rotation.z = hb.z + a.pose.pitch * 0.35 - a.pose.crouch * 0.06 + waveLag(0.16) * 0.03 * speedF;
+  if (a.pelvis && a.chest) {
+    // Counter-rotation + kinetic chain: pelvis yaw leads, chest yaws opposite
+    // with a phase lag, head counters further along the chain.
+    a.pelvis.rotation.y = wave * 0.085 * speedF + idleSway;
+    a.chest.rotation.y = -waveLag(0.07) * 0.105 * speedF - idleSway * 1.3;
+    a.pelvis.rotation.z = a.pose.crouch * 0.1 + waveLag(0) * 0.02 * speedF;
+    a.chest.rotation.z = -a.pose.crouch * 0.07 + waveLag(0.08) * 0.025 * speedF - a.pose.reach * 0.05;
+    a.pelvis.rotation.x = wave * 0.03 * speedF;
+    a.chest.rotation.x = -waveLag(0.07) * 0.035 * speedF;
+  }
+  if (a.head) {
+    const hb = a.head.userData.baseRot;
+    const locked = (a.state === 'anticipate' || a.state === 'leap' || a.state === 'display') ? 0.85 : 0;
+    a.head.rotation.y = hb.y + (-waveLag(0.16) * (cfg.quad ? 0.09 : 0.14) * speedF
+      + Math.sin(t * 0.34 + a.phase) * 0.2 + Math.sin(t * 0.11 + a.phase * 2.7) * 0.13)
+      * (1 - locked) - a.pose.swing * 0.16 - bodyYaw * 1.6;
+    a.head.rotation.z = hb.z + a.pose.pitch * 0.35 - a.pose.crouch * 0.06
+      + waveLag(0.16) * 0.03 * speedF - a.pose.lower * 0.34;
+  }
   a.g.updateMatrixWorld(true);
-  // Arms: overlapping action — shoulder swing lags the opposite leg, elbow
-  // follows through on its own spring; in a pounce the forearm aims its claws
-  // at the landing target (claw IK, blended by the reach channel).
-  a.arms.forEach((arm, i) => {
+  // Arms (bipeds): overlapping action — shoulder swing lags the opposite leg,
+  // elbow follows through on its own spring; in a leap the forearm aims its
+  // claws at the landing target (claw IK, blended by the reach channel).
+  (a.arms || []).forEach((arm, i) => {
     const st = a.armState[i], side = i ? 1 : -1;
-    const swingT = waveLag(0.22 + i * 0.5) * 0.24 * speedF + a.pose.reach * 0.55 + a.pose.crouch * 0.15;
-    st.v += ((swingT - st.swing) * 55 - st.v * 7) * dt; st.swing += st.v * dt;
+    const amp = cfg.armAmp ?? 0.24;
+    const swingArmT = waveLag(0.22 + i * 0.5) * amp * speedF + a.pose.reach * 0.55 + a.pose.crouch * 0.15;
+    st.v += ((swingArmT - st.swing) * 55 - st.v * 7) * dt; st.swing += st.v * dt;
     arm.rotation.z = st.swing;
     arm.rotation.x = side * (0.05 * speedF + Math.max(0, a.pose.reach) * 0.18);
     const elbowT = 0.16 + 0.28 * Math.max(0, waveLag(0.32 + i * 0.5)) * speedF - a.pose.reach * 0.3;
     st.ev += ((elbowT - st.elbow) * 48 - st.ev * 6.5) * dt; st.elbow += st.ev * dt;
     const fore = arm.userData.fore;
+    if (!fore) return;
     fore.rotation.z = st.elbow;
-    if (a.pose.reach > 0.03 && a.pounce) {
-      const tl = a.chest.worldToLocal(a.pounce.target.clone().add(new THREE.Vector3(0, 0.4, 0)));
+    if (a.pose.reach > 0.03 && a.leap && a.leap.target && a.chest) {
+      const tl = a.chest.worldToLocal(a.leap.target.clone().add(new THREE.Vector3(0, 0.4, 0)));
       const dir = Math.atan2(tl.y - arm.position.y, tl.x - arm.position.x);
       const want = clamp(dir - arm.rotation.z - arm.userData.foreRest, -1.25, 1.25);
       fore.rotation.z = lerp(fore.rotation.z, want, clamp(a.pose.reach, 0, 1) * 0.85);
     }
   });
-  // Two-bone IK: solve hip/knee so the ankle reaches the locked foot target;
-  // the foot itself stays flat to the ground plane / surface normal.
+  // Two-bone IK: solve hip/knee (or shoulder/elbow) so the ankle reaches the
+  // locked foot target; the foot stays flat to the ground / surface normal.
   a.g.updateMatrixWorld(true);
   for (const foot of a.feet) {
-    const ankleWorld = foot.target.clone().addScaledVector(fwd, -0.19).add(new THREE.Vector3(0, 0.21, 0));
-    const local = a.pelvis.worldToLocal(ankleWorld);
     const leg = foot.leg, J = leg.userData.joints;
+    const ankleWorld = foot.target.clone()
+      .addScaledVector(fwd, (J.ankle[0] - J.footNeutral[0]) * a.size);
+    ankleWorld.y = foot.target.y + (J.ankle[1] - J.footNeutral[1]) * a.size; // ankle above foot
+    const parent = leg.parent;
+    const local = parent.worldToLocal(ankleWorld.clone());
     let dx = local.x - leg.position.x, dy = local.y - leg.position.y;
     let dist = clamp(Math.hypot(dx, dy), Math.abs(J.l1 - J.l2) + 0.05, J.l1 + J.l2 - 0.015);
     const baseAng = Math.atan2(dy, dx);
-    const a1 = baseAng + Math.acos(clamp((J.l1 * J.l1 + dist * dist - J.l2 * J.l2) / (2 * J.l1 * dist), -1, 1));
+    const a1 = baseAng + J.bend * Math.acos(clamp((J.l1 * J.l1 + dist * dist - J.l2 * J.l2) / (2 * J.l1 * dist), -1, 1));
     const kx = leg.position.x + Math.cos(a1) * J.l1, ky = leg.position.y + Math.sin(a1) * J.l1;
     const tx = leg.position.x + Math.cos(baseAng) * dist, ty = leg.position.y + Math.sin(baseAng) * dist;
     const a2 = Math.atan2(ty - ky, tx - kx);
     leg.rotation.z = a1 - J.a1Rest;
     J.shin.rotation.z = (a2 - J.a2Rest) - leg.rotation.z;
+    const parentRotZ = parent === a.g ? 0 : parent.rotation.z;
+    const parentRotX = parent === a.g ? 0 : parent.rotation.x;
     J.foot.rotation.z = foot.pitch + alignPitch
-      - (a.g.rotation.z + a.pelvis.rotation.z + leg.rotation.z + J.shin.rotation.z);
-    J.foot.rotation.x = alignRoll - (a.g.rotation.x + a.pelvis.rotation.x);
+      - (a.g.rotation.z + parentRotZ + leg.rotation.z + J.shin.rotation.z);
+    J.foot.rotation.x = alignRoll - (a.g.rotation.x + parentRotX);
   }
 }
 
@@ -1424,31 +1584,36 @@ hudToggle.onclick = () => {
   hudToggle.setAttribute('aria-expanded', String(!collapsed));
 };
 const patrolBtn = document.getElementById('patrolBtn');
-patrolBtn.textContent = `Raptor patrol: ${raptor.patrolOn ? 'on' : 'off'}`;
-patrolBtn.onclick = () => {
-  raptor.patrolOn = !raptor.patrolOn;
-  patrolBtn.textContent = `Raptor patrol: ${raptor.patrolOn ? 'on' : 'off'}`;
-  if (!raptor.patrolOn && raptor.state === 'walk') {
-    raptor.state = 'idle'; raptor.stateT = 0; raptor.anchor.copy(raptor.g.position);
-  } else if (raptor.patrolOn && raptor.state === 'idle') {
-    // Resume the ellipse from the nearest point; the offset inertializes away.
-    const P = raptor.patrol, pos = raptor.g.position;
-    P.u = Math.atan2((pos.x - P.cx) / P.rx, (pos.z - P.cz) / P.rz);
-    raptor.inertPos.copy(pos).sub(patrolPos(P.u, new THREE.Vector3())); raptor.inertPos.y = 0;
-    const deriv = patrolDeriv(P.u, new THREE.Vector3());
-    raptor.inertYaw = raptor.heading - Math.atan2(-deriv.z, deriv.x);
-    raptor.state = 'walk'; raptor.stateT = 0;
-  }
+const actionBtn = document.getElementById('pounceBtn');
+let selected = raptor;
+function refreshCtl() {
+  patrolBtn.textContent = `Patrol all: ${patrolAll ? 'on' : 'off'}`;
+  actionBtn.textContent = `${selected.name}: ${selected.cfg.action}!`;
+}
+patrolBtn.onclick = () => { setPatrolAll(!patrolAll); refreshCtl(); };
+actionBtn.onclick = () => {
+  if (!triggerAction(selected)) return;
+  tip.textContent = `${selected.name} — ${selected.cfg.tip}.`;
+  const p = selected.g.position, d = 7 + selected.size * 10.5;
+  flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * selected.size, p.z]);
 };
-document.getElementById('pounceBtn').onclick = () => {
-  if (!triggerPounce()) return;
-  tip.textContent = 'Velociraptor — anticipation, hang time, landing on the ring.';
-  const p = raptor.g.position, d = 7 + raptor.size * 10.5;
-  flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * raptor.size, p.z]);
-};
-document.getElementById('gaitSpeed').oninput = (e) => { raptor.speedMul = parseFloat(e.target.value); };
-window.__pounce = triggerPounce;
+document.getElementById('gaitSpeed').oninput = (e) => { gaitMul = parseFloat(e.target.value); };
+refreshCtl();
+window.__pounce = () => triggerAction(raptor);
 window.__raptor = raptor;
+window.__animals = animals;
+window.__action = (name) => {
+  const a = animals.find(x => x.name.toLowerCase() === String(name).toLowerCase());
+  if (!a) return false;
+  selected = a; refreshCtl();
+  return triggerAction(a);
+};
+window.__select = (name) => {
+  const a = animals.find(x => x.name.toLowerCase() === String(name).toLowerCase());
+  if (a) { selected = a; refreshCtl(); }
+  return !!a;
+};
+window.__patrolAll = (on) => { setPatrolAll(!!on); refreshCtl(); return patrolAll; };
 const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
 function pick(e) {
   ptr.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
@@ -1465,6 +1630,7 @@ function hover(e) {
 function clickAnimal(e) {
   const a = pick(e);
   if (!a) return;
+  selected = a; refreshCtl();
   tip.textContent = `${a.name} — ${a.fact}`;
   const p = a.g.position, d = 7 + a.size * 10.5;
   flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * a.size, p.z]);
@@ -1486,25 +1652,16 @@ function animate() {
   if (!(params.has('still') && frameCount > 10)) requestAnimationFrame(animate);
   frameCount++;
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
-  if (raptor.g.visible) updateRaptor(dt, t);
+  for (const a of animals) if (a.g.visible) updateLoco(a, dt, t);
   for (const a of animals) {
     if (!a.g.visible) continue;
     const ph = a.phase;
     const br = Math.sin(t * 1.05 + ph);
     const bs = a.rib.userData.baseScale;
     a.rib.scale.set(bs.x * (1 + br * 0.012), bs.y * (1 + br * 0.02), bs.z * (1 + br * 0.028)); // breathing ribcage
-    if (!a.isRaptor) { // the raptor's body pose is owned by its locomotion controller
-      a.g.position.y = br * 0.014 * a.size;
-      a.g.rotation.z = Math.sin(t * 0.42 + ph) * 0.007;                                          // weight shift
-      a.g.rotation.x = Math.sin(t * 0.42 + ph - 0.55) * 0.006;                                   // lagged roll (overlap)
-    }
-    if (a.head && !a.isRaptor) {
-      const hb = a.head.userData.baseRot;
-      a.head.rotation.y = hb.y + Math.sin(t * 0.34 + ph) * 0.24 + Math.sin(t * 0.11 + ph * 2.7) * 0.16;
-      a.head.rotation.z = hb.z + Math.sin(t * 0.5 + ph * 1.3) * 0.055 + br * 0.012;
-    }
+    // body + head pose are owned by each animal's locomotion controller
     if (a.jaw) a.jaw.rotation.z = -Math.pow(Math.max(0, Math.sin(t * 0.19 + ph * 3.1)), 6) * 0.17
-      - Math.max(0, Math.sin(t * 2.2 + ph)) * 0.012;                                              // occasional gape + micro chew
+      - Math.max(0, Math.sin(t * 2.2 + ph)) * 0.012 - a.pose.jaw * 0.34;                           // gape + action jaw
     const blinkCycle = (t / (3.4 + (ph % 2.2)) + ph) % 1;
     const blink = blinkCycle < 0.04 ? Math.sin(blinkCycle / 0.04 * Math.PI) : 0;
     a.lids.forEach(lid => { lid.rotation.x = lid.userData.open + blink * 1.3; });
@@ -1514,46 +1671,42 @@ function animate() {
       // before it; on the raptor the wave is driven by the gait phase and
       // counters the pelvis, segment by segment.
       let target = Math.sin(t * 1.12 - i * 0.85 + ph) * (0.05 + i * 0.035);
-      if (a.isRaptor) target += Math.sin(2 * Math.PI * (a.gait - 0.14 - i * 0.09)) * 0.11 * a.chainSpeedF;
+      target += Math.sin(2 * Math.PI * (a.gait - 0.14 - i * 0.09)) * 0.11 * a.chainSpeedF;
+      if (a.cfg.display === 'tail') target += a.pose.swing * (0.34 + i * 0.3); // tail/club swing chain
       seg.rotation.y = spring(s, target, 26, 4.6, dt);
     });
     a.tail.forEach((seg, i) => {
       const s = seg.userData.spring;
       if (s.az === undefined) { s.az = 0; s.vz = 0; }
       let target = Math.sin(t * 0.88 - i * 0.7 + ph * 1.7) * 0.028;
-      if (a.isRaptor) target += -a.pose.crouch * 0.055 * (i + 1) / 3
-        + Math.sin(2 * Math.PI * (a.gait - 0.1 - i * 0.08)) * 0.03 * a.chainSpeedF;
+      target += -a.pose.crouch * 0.055 * (i + 1) / 3
+        + Math.sin(2 * Math.PI * (a.gait - 0.1 - i * 0.08)) * 0.03 * a.chainSpeedF
+        + (a.cfg.display === 'tail' ? Math.abs(a.pose.swing) * 0.05 * (i + 1) / 3 : 0);
       s.vz += ((target - s.az) * 22 - s.vz * 4.4) * dt; s.az += s.vz * dt;
       seg.rotation.z = s.az;
     });
     a.neck.forEach((seg, i) => {
-      const s = seg.userData.spring;
-      seg.rotation.y = Math.sin(t * 0.3 - i * 0.5 + ph) * 0.035;
-      seg.rotation.z = Math.sin(t * 0.42 - i * 0.45 + ph * 1.4) * 0.022 + br * 0.006;
+      // kinetic chain: neck segments lag the gait; sweep action waves through them
+      seg.rotation.y = Math.sin(t * 0.3 - i * 0.5 + ph) * 0.035
+        + Math.sin(2 * Math.PI * (a.gait - 0.18 - i * 0.1)) * 0.045 * a.chainSpeedF
+        + (a.cfg.display === 'neck' ? a.pose.swing * (0.16 + i * 0.13) : 0);
+      seg.rotation.z = Math.sin(t * 0.42 - i * 0.45 + ph * 1.4) * 0.022 + br * 0.006
+        + Math.sin(2 * Math.PI * (a.gait - 0.22 - i * 0.1)) * 0.02 * a.chainSpeedF
+        + (a.cfg.display === 'neck' ? a.pose.swing * 0.07 - a.pose.crouch * 0.04 : 0);
     });
     if (a.dewlap) {
       const s = a.dewlap.userData.spring;
-      const lag = a.isRaptor ? -a.accel * 0.035 : 0; // throat skin trails acceleration
+      const lag = -a.accel * 0.035; // throat skin trails acceleration (overlap)
       a.dewlap.rotation.z = spring(s, Math.sin(t * 1.25 + ph * 2.1) * 0.09 + br * 0.02 + lag, 30, 3.4, dt);
       a.dewlap.rotation.x = Math.sin(t * 0.95 + ph) * 0.05;
     }
     a.feathers.forEach((f, i) => {
       const b = f.userData.baseRot;
-      const lag = a.isRaptor ? Math.sin(2 * Math.PI * (a.gait - 0.3 - i * 0.012)) * 0.055 * a.chainSpeedF : 0;
+      const lag = Math.sin(2 * Math.PI * (a.gait - 0.3 - i * 0.012)) * 0.055 * a.chainSpeedF;
       f.rotation.x = b.x + Math.sin(t * 2.5 + ph + i * 0.65) * 0.045;
       f.rotation.z = b.z + Math.sin(t * 1.9 + ph * 2 + i * 0.4) * 0.032 + lag;
     });
-    if (!a.isRaptor) {
-      // Idle weight-shift with real gait phase offsets: bipeds alternate,
-      // quadrupeds use a lateral-sequence walk pattern (LH, LF, RH, RF).
-      const offs = (a.arms && a.arms.length) ? [0, 0.5] : [0, 0.25, 0.5, 0.75];
-      a.legs.forEach((leg, i) => {
-        leg.rotation.z = Math.sin(t * 0.42 + ph + (offs[i] || 0) * Math.PI * 2) * 0.011;
-      });
-      (a.arms || []).forEach((arm, i) => {
-        arm.rotation.z = Math.sin(t * 0.85 + ph + i * Math.PI - 0.6) * 0.04; // counterphase + lag
-      });
-    }
+    // legs/arms are owned by the IK locomotion controller
   }
   // damped camera
   const k = 1 - Math.exp(-dt * 4.2);
@@ -1585,6 +1738,7 @@ const focusName = params.get('focus');
 if (focusName) {
   const a = animals.find(x => x.name.toLowerCase() === focusName.toLowerCase());
   if (a) {
+    selected = a; refreshCtl();
     const p = a.g.position, d = 7 + a.size * 10.5;
     flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * a.size, p.z], true);
     tip.textContent = `${a.name} — ${a.fact}`;
