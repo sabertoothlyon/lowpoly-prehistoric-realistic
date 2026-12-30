@@ -23,6 +23,11 @@ button.on{background:#b06a2c}
 #scaryGrade{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;transition:opacity .6s;background:radial-gradient(ellipse at 50% 42%,transparent 42%,rgba(4,10,8,.55) 100%),linear-gradient(rgba(10,30,28,.18),rgba(20,8,4,.28))}
 #scaryGrade::after{content:"";position:absolute;inset:0;opacity:.07;mix-blend-mode:overlay;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E")}
 body.scary #scaryGrade{opacity:1}
+#dioramaGrade{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;transition:opacity .6s}
+#dioramaGrade::before{content:"";position:absolute;inset:0;backdrop-filter:blur(7px) saturate(1.04);-webkit-backdrop-filter:blur(7px) saturate(1.04);-webkit-mask-image:linear-gradient(to bottom,#000 0,#000 13%,transparent 34%,transparent 66%,#000 87%,#000 100%);mask-image:linear-gradient(to bottom,#000 0,#000 13%,transparent 34%,transparent 66%,#000 87%,#000 100%)}
+#dioramaGrade::after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 50% 46%,transparent 52%,rgba(58,48,38,.28) 100%),linear-gradient(rgba(255,226,196,.10),rgba(178,205,224,.08))}
+body.diorama-day #dioramaGrade,body.diorama-night #dioramaGrade{opacity:1}
+body.diorama-night #dioramaGrade::after{background:radial-gradient(ellipse at 50% 46%,transparent 40%,rgba(0,0,0,.62) 100%),linear-gradient(rgba(8,12,28,.22),rgba(0,0,0,.30))}
 #load{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#22302a;z-index:3;font-size:15px}
 @media(max-width:640px){#hud{max-width:78vw}#tip{font-size:12px;max-width:92vw;white-space:normal;text-align:center}}
 </style>
@@ -33,10 +38,11 @@ body.scary #scaryGrade{opacity:1}
 <div id="hudBody">
 <p>Eight animals rebuilt with anatomical forms, procedural scale skin and feathers. All eight patrol with foot-locked gaits — click one, then try its action. Drag to orbit, scroll to zoom.</p>
 <div id="btns"></div>
-<div id="raptorCtl"><button id="patrolBtn">Patrol all: on</button><button id="pounceBtn">Velociraptor: Pounce!</button><button id="scaryBtn">Scary mode: off</button><label>Gait speed <input id="gaitSpeed" type="range" min="0.4" max="1.9" step="0.05" value="1"></label></div>
+<div id="raptorCtl"><button id="patrolBtn">Patrol all: on</button><button id="pounceBtn">Velociraptor: Pounce!</button><button id="scaryBtn">Scary mode: off</button><button id="dioramaBtn">Diorama: off</button><label>Gait speed <input id="gaitSpeed" type="range" min="0.4" max="1.9" step="0.05" value="1"></label></div>
 </div></div>
 <script>if(innerWidth<=640){var h=document.getElementById('hud');h.classList.add('collapsed');document.getElementById('hudToggle').setAttribute('aria-expanded','false');}</script>
 <div id="scaryGrade"></div>
+<div id="dioramaGrade"></div>
 <div id="tip">Hover to identify. Click an animal to zoom in.</div>
 <script type="module">
 // Three.js from CDN with fallbacks (app code first, library external).
@@ -958,16 +964,20 @@ document.body.appendChild(renderer.domElement);
 // Gradient sky dome with sun glow
 const sky = new THREE.Mesh(new THREE.SphereGeometry(320, 24, 16), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { uSun: { value: SUN_DIR }, uScary: { value: 0 } },
+  uniforms: { uSun: { value: SUN_DIR }, uScary: { value: 0 }, uNight: { value: 0 }, uPastel: { value: 0 } },
   vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-  fragmentShader: `varying vec3 vDir; uniform vec3 uSun; uniform float uScary;
+  fragmentShader: `varying vec3 vDir; uniform vec3 uSun; uniform float uScary; uniform float uNight; uniform float uPastel;
     void main(){
       float h = clamp(vDir.y, -0.08, 1.0);
       vec3 col = mix(vec3(0.85,0.89,0.85), vec3(0.42,0.64,0.78), pow(max(h,0.0), 0.62));
       vec3 dusk = mix(vec3(0.32,0.22,0.16), vec3(0.05,0.13,0.17), pow(max(h,0.0), 0.5));
       col = mix(col, dusk, uScary);
+      vec3 pastel = mix(vec3(0.90,0.89,0.82), vec3(0.55,0.74,0.85), pow(max(h,0.0), 0.55));
+      col = mix(col, pastel, uPastel);
+      vec3 night = mix(vec3(0.035,0.045,0.06), vec3(0.004,0.008,0.02), pow(max(h,0.0), 0.5));
+      col = mix(col, night, uNight);
       float s = max(dot(normalize(vDir), uSun), 0.0);
-      col += mix(vec3(1.0,0.82,0.55), vec3(1.0,0.42,0.18), uScary) * (pow(s, 220.0) * 1.4 + pow(s, 9.0) * 0.22) * (1.0 + uScary * 0.8);
+      col += mix(vec3(1.0,0.82,0.55), vec3(1.0,0.42,0.18), uScary) * (pow(s, 220.0) * 1.4 + pow(s, 9.0) * 0.22) * (1.0 + uScary * 0.8) * (1.0 - uNight * 0.94);
       gl_FragColor = vec4(col, 1.0);
     }`,
 }));
@@ -1527,7 +1537,7 @@ function frameAnimals(list, instant = false) {
   list.forEach(a => c.add(a.g.position)); c.divideScalar(list.length);
   let spread = 10;
   list.forEach(a => { spread = Math.max(spread, a.g.position.distanceTo(c) + 8 * a.size); });
-  const dist = clamp(spread * 1.38 / Math.min(1, camera.aspect * 0.62), 22, 140);
+  const dist = clamp(spread * 1.38 / Math.min(1, camera.aspect * 0.62) * (typeof dioramaMode !== 'undefined' && dioramaMode !== 'off' ? 1.8 : 1), 22, 150);
   flyTo([c.x + dist * 0.16, dist * 0.34, c.z + dist * 0.92], [c.x, 3.2, c.z], instant);
 }
 const pointers = new Map(); let downAt = [0, 0], pinchD = 0;
@@ -1591,6 +1601,7 @@ function show(cat, instant = false) {
 // specular wetness, ACES color grading, soft shadows. Default OFF so the
 // flat-clean daylight look is preserved; scary only re-lights the scene.
 let scary = params.has('scary');
+let dioramaMode = 'off', dioramaReady = false, dioramaRadiusFactor = 1;
 const scaryMats = [];
 {
   const seen = new Set();
@@ -1635,6 +1646,7 @@ for (let i = 0; i < 10; i++) {
 }
 const scaryBtn = document.getElementById('scaryBtn');
 function setScary(on) {
+  if (on && dioramaReady && dioramaMode !== 'off') setDiorama('off'); // mutually exclusive: both own fog/lights/FOV
   scary = !!on;
   document.body.classList.toggle('scary', scary);
   scaryBtn.textContent = `Scary mode: ${scary ? 'on' : 'off'}`;
@@ -1661,8 +1673,8 @@ function setScary(on) {
   }
   for (const sh of sssShaders) {
     if (sh.uniforms.uSSSStr) {
-      if (sh.userData.baseSSS === undefined) sh.userData.baseSSS = sh.uniforms.uSSSStr.value;
-      sh.uniforms.uSSSStr.value = sh.userData.baseSSS * (scary ? 1.7 : 1);
+      if (sh.baseSSS === undefined) sh.baseSSS = sh.uniforms.uSSSStr.value; // shader obj has no userData
+      sh.uniforms.uSSSStr.value = sh.baseSSS * (scary ? 1.7 : 1);
     }
   }
   // eye glint: glossy cornea + amber iris emissive catches the rim light
@@ -1677,6 +1689,116 @@ function setScary(on) {
 scaryBtn.onclick = () => setScary(!scary);
 window.__scary = (on) => { setScary(on); return scary; };
 if (scary) setScary(true);
+
+// ---------- Diorama mode (85mm miniature look) ----------
+// Long lens (FOV 24) + camera pulled back to keep framing, tilt-shift
+// top/bottom blur overlay, soft pastel grade, subtle vignette. Night:
+// near-black mist/fog with warm fire + lantern glow sprites around the
+// clearing. Mutually exclusive with Scary (both own fog/lights/FOV/grade);
+// turning either on turns the other off. Default off = flat-clean exact.
+const glowTex = canvasTex(128, (ctx, S) => {
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,214,150,1)'); g.addColorStop(0.25, 'rgba(255,160,70,0.55)');
+  g.addColorStop(0.6, 'rgba(255,110,40,0.16)'); g.addColorStop(1, 'rgba(255,90,30,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, S, S);
+});
+glowTex.wrapS = glowTex.wrapT = THREE.ClampToEdgeWrapping;
+const dioramaGroup = new THREE.Group(); dioramaGroup.visible = false; scene.add(dioramaGroup);
+const dioramaGlows = [];
+{
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2e241a, roughness: 0.9 });
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xffc978, fog: false });
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xff8a3c, transparent: true, opacity: 0.92, fog: false });
+  const logMat = new THREE.MeshStandardMaterial({ color: 0x3a2a1c, roughness: 1 });
+  // ring of lanterns + campfires around the clearing (deterministic spots)
+  const spots = [
+    [-30,-20,'lamp'],[-16,-27,'fire'],[2,-30,'lamp'],[19,-26,'fire'],[32,-16,'lamp'],
+    [36,2,'fire'],[-37,-2,'fire'],[-33,14,'lamp'],[34,15,'lamp'],[-22,21,'fire'],
+    [23,22,'lamp'],[8,-34,'fire'],[-8,25,'lamp'],[40,-28,'lamp'],[-42,-24,'lamp'],
+  ];
+  let lightCount = 0;
+  for (const [x, z, kind] of spots) {
+    let gy = 1.1;
+    if (kind === 'lamp') {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 2.6, 6), poleMat);
+      pole.position.set(x, 1.3, z); dioramaGroup.add(pole);
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.7, 0.55), lampMat);
+      lamp.position.set(x, 2.75, z); dioramaGroup.add(lamp); gy = 2.75;
+    } else {
+      for (let i = 0; i < 4; i++) {
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 1.7, 6), logMat);
+        const a = i * Math.PI / 4 + x;
+        log.position.set(x + Math.cos(a) * 0.35, 0.22, z + Math.sin(a) * 0.35);
+        log.rotation.z = Math.PI / 2.4; log.rotation.y = -a; dioramaGroup.add(log);
+      }
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.5, 8), flameMat);
+      flame.position.set(x, 0.95, z); dioramaGroup.add(flame);
+      dioramaGlows.push({ flame, phase: x * 1.7 + z });
+      gy = 1.15;
+    }
+    const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true,
+      opacity: 0.62, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
+    const gs = kind === 'fire' ? 9 : 6.5;
+    spr.scale.set(gs, gs, 1); spr.position.set(x, gy, z); spr.renderOrder = 3;
+    dioramaGroup.add(spr);
+    dioramaGlows.push({ spr, base: gs, phase: x * 2.3 - z * 1.1 });
+    if (kind === 'fire' && lightCount < 4) { // a few real lights, rest is sprite glow
+      const pl = new THREE.PointLight(0xff8a40, 260, 34, 1.9);
+      pl.position.set(x, 1.6, z); dioramaGroup.add(pl);
+      dioramaGlows.push({ light: pl, phase: x - z }); lightCount++;
+    }
+  }
+}
+const dioramaBtn = document.getElementById('dioramaBtn');
+function setDiorama(mode) {
+  mode = (mode === 'day' || mode === 'night') ? mode : 'off';
+  if (mode !== 'off' && scary) setScary(false); // mutually exclusive with Scary
+  const was = dioramaMode; dioramaMode = mode;
+  document.body.classList.toggle('diorama-day', mode === 'day');
+  document.body.classList.toggle('diorama-night', mode === 'night');
+  dioramaBtn.textContent = `Diorama: ${mode}`;
+  dioramaBtn.classList.toggle('on', mode !== 'off');
+  dioramaGroup.visible = mode === 'night';
+  const night = mode === 'night', day = mode === 'day';
+  // 85mm feel: FOV 24, pull camera back x1.8 on entry so framing holds
+  // (background compresses instead); divide back out on exit = exact restore.
+  if (was === 'off' && mode !== 'off') {
+    dioramaRadiusFactor = Math.min(1.8, 150 / Math.max(cam.gRadius, 1));
+    cam.gRadius *= dioramaRadiusFactor; cam.radius *= dioramaRadiusFactor;
+  } else if (was !== 'off' && mode === 'off') {
+    cam.gRadius /= dioramaRadiusFactor; cam.radius /= dioramaRadiusFactor;
+    dioramaRadiusFactor = 1;
+  }
+  camera.fov = mode !== 'off' ? 24 : 42; camera.updateProjectionMatrix();
+  sky.material.uniforms.uNight.value = night ? 1 : 0;
+  sky.material.uniforms.uPastel.value = day ? 1 : 0;
+  scene.fog.color.set(night ? 0x05080a : day ? 0xd8e4dc : 0xc4d8d2);
+  scene.fog.near = night ? 78 : day ? 112 : 95;
+  scene.fog.far = night ? 178 : day ? 265 : 240;
+  renderer.toneMappingExposure = night ? 1.06 : day ? 1.18 : 1.12;
+  renderer.domElement.style.filter = day
+    ? 'saturate(0.82) brightness(1.06) contrast(0.92) sepia(0.08)'
+    : night ? 'saturate(0.78) brightness(0.96) contrast(1.03)' : '';
+  sun.color.set(night ? 0x8fb4e8 : day ? 0xfff3da : 0xfff0d4); // night sun = moonlight
+  sun.intensity = night ? 0.55 : day ? 2.25 : 2.6;
+  if (night) sun.position.set(-52, 72, -42); else sun.position.copy(SUN_DIR).multiplyScalar(85);
+  sun.shadow.radius = 1;
+  hemi.color.set(night ? 0x24344a : day ? 0xeaf2ff : 0xdcecf5);
+  hemi.groundColor.set(night ? 0x0c120c : day ? 0x9aa87a : 0x55663f);
+  hemi.intensity = night ? 0.55 : day ? 1.05 : 0.95;
+  rim.color.set(night ? 0x6f8fc0 : day ? 0xcfe0f2 : 0xbcd8ff);
+  rim.intensity = night ? 0.5 : day ? 0.6 : 0.85;
+  cloudMat.opacity = night ? 0.06 : day ? 0.65 : 0.5;
+  mistMat.color.set(night ? 0x232d33 : 0x5f7a6a); // black mist at night
+  mistMat.opacity = night ? 0.07 : 0;
+}
+dioramaBtn.onclick = () => setDiorama(dioramaMode === 'off' ? 'day' : dioramaMode === 'day' ? 'night' : 'off');
+window.__diorama = (mode) => { if (mode !== undefined) setDiorama(mode); return dioramaMode; };
+dioramaReady = true;
+{
+  const dm = params.get('diorama');
+  if (dm !== null) setDiorama(dm === 'night' ? 'night' : 'day');
+}
 
 // Collapsible options (scene first on phone) + raptor demo controls.
 const hud = document.getElementById('hud'), hudToggle = document.getElementById('hudToggle');
@@ -1820,7 +1942,15 @@ function animate() {
     cam.target.y + cam.radius * Math.cos(cam.phi),
     cam.target.z + cam.radius * Math.sin(cam.phi) * Math.cos(cam.theta));
   camera.lookAt(cam.target);
-  if (scary) {
+  if (dioramaMode === 'night') {
+    for (const g of dioramaGlows) {
+      const f = 0.86 + 0.14 * Math.sin(t * 7.3 + g.phase) * Math.sin(t * 3.1 + g.phase * 1.7);
+      if (g.spr) { g.spr.material.opacity = 0.62 * f; const s = g.base * (0.94 + 0.09 * f); g.spr.scale.set(s, s, 1); }
+      if (g.flame) g.flame.scale.set(0.92 + 0.16 * f, 0.9 + 0.22 * f, 0.92 + 0.16 * f);
+      if (g.light) g.light.intensity = 260 * f;
+    }
+  }
+  if (scary || dioramaMode === 'night') {
     for (const { a, b } of contactBlobs) {
       b.position.x = a.g.position.x; b.position.z = a.g.position.z;
       b.rotation.z = -a.g.rotation.y; b.visible = a.g.visible;
@@ -1844,14 +1974,15 @@ show(-1, true);
 if (params.has('shot')) {
   document.getElementById('hud').style.display = 'none';
   tip.style.display = 'none';
-  flyTo([23, 11, 43], [1, 3.2, -4], true);
+  const sf = dioramaMode !== 'off' ? 1.8 : 1; // long lens: step back, same framing
+  flyTo([1 + 22 * sf, 3.2 + 7.8 * sf, -4 + 47 * sf], [1, 3.2, -4], true);
 }
 const focusName = params.get('focus');
 if (focusName) {
   const a = animals.find(x => x.name.toLowerCase() === focusName.toLowerCase());
   if (a) {
     selected = a; refreshCtl();
-    const p = a.g.position, d = 7 + a.size * 10.5;
+    const p = a.g.position, d = (7 + a.size * 10.5) * (dioramaMode !== 'off' ? 1.8 : 1);
     flyTo([p.x + d * 0.34, p.y + d * 0.34, p.z + d * 0.9], [p.x, p.y + 2.1 * a.size, p.z], true);
     tip.textContent = `${a.name} — ${a.fact}`;
   }
